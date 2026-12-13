@@ -3,7 +3,7 @@ import { Bot, ChevronRight, Code2, Copy, Cpu, Globe, Layers, Terminal, Wrench } 
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 
 const CLI_DAEMON_SNIPPET = `# 1. Install globally once (no repo clone needed)
 uv tool install git+https://github.com/CVSCharan/orp-gateway.git
@@ -113,32 +113,6 @@ resp = client.chat.completions.create(model="router/coding", messages=[{"role": 
 function copyText(text: string, label: string) {
   navigator.clipboard.writeText(text);
   toast.success(`Copied ${label}`);
-}
-
-function MiniFlowSvg({ source, route }: { source: string; route: string }) {
-  return (
-    <svg
-      viewBox="0 0 360 40"
-      className="h-10 w-full rounded-md border border-border/60 bg-background/60"
-      role="img"
-      aria-label={`${source} to ${route} flow`}
-    >
-      <rect x="6" y="7" width="108" height="26" rx="6" className="fill-card stroke-border" />
-      <text x="60" y="23" textAnchor="middle" className="fill-foreground text-[10px] font-mono">
-        {source}
-      </text>
-      <path d="M118 20 H148" stroke="var(--primary)" strokeWidth="1.5" strokeDasharray="3 2" />
-      <rect x="150" y="7" width="76" height="26" rx="6" className="fill-card" stroke="var(--primary)" strokeOpacity="0.6" />
-      <text x="188" y="23" textAnchor="middle" className="fill-primary text-[10px] font-mono font-semibold">
-        :4000/v1
-      </text>
-      <path d="M230 20 H258" stroke="var(--primary)" strokeWidth="1.5" />
-      <rect x="260" y="7" width="94" height="26" rx="6" className="fill-card stroke-border" />
-      <text x="307" y="23" textAnchor="middle" className="fill-muted-foreground text-[10px] font-mono">
-        {route}
-      </text>
-    </svg>
-  );
 }
 
 function StepRow({ num, title, body }: { num: string; title: string; body: string }) {
@@ -401,117 +375,105 @@ export function ConnectGuide() {
   const ActiveIcon = activeGuide.icon;
 
   return (
-    <Card>
-      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="space-y-1.5">
-          <CardTitle>How to Connect Any Client</CardTitle>
-          <CardDescription>
-            Every IDE, CLI harness, and SDK shares your local monthly budget cap and Loop Guard.
-          </CardDescription>
+    <div className="space-y-4">
+      <Card className="p-4">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0 flex-1 overflow-x-auto">
+            <svg
+              viewBox="0 0 760 112"
+              className="h-auto w-full max-w-2xl"
+              role="img"
+              aria-label="ORP Gateway routing flow diagram"
+            >
+              <rect x="4" y="10" width="194" height="92" rx="10" className="fill-muted/30 stroke-border" />
+              <text x="20" y="34" className="fill-foreground text-[12px] font-semibold">
+                Your Clients
+              </text>
+              <text x="20" y="54" className="fill-muted-foreground text-[10px] font-mono">
+                • VS Code (Roo / Continue)
+              </text>
+              <text x="20" y="70" className="fill-muted-foreground text-[10px] font-mono">
+                • Claude Code / OpenCode
+              </text>
+              <text x="20" y="86" className="fill-muted-foreground text-[10px] font-mono">
+                • CLI Daemon / Cursor MCP
+              </text>
+
+              <path
+                d="M202 56 H264"
+                stroke="var(--primary)"
+                strokeWidth="2"
+                strokeDasharray="4 3"
+                strokeLinecap="round"
+              />
+              <circle cx="264" cy="56" r="3.5" fill="var(--primary)" />
+
+              <rect
+                x="270"
+                y="8"
+                width="228"
+                height="96"
+                rx="10"
+                className="fill-card"
+                stroke="var(--primary)"
+                strokeOpacity="0.6"
+                strokeWidth="1.5"
+              />
+              <text x="288" y="34" className="fill-foreground text-[12px] font-semibold">
+                ORP Gateway (127.0.0.1:4000)
+              </text>
+              <text x="288" y="53" className="fill-muted-foreground text-[10px] font-mono">
+                1. Bearer Auth (GATEWAY_API_KEY)
+              </text>
+              <text x="288" y="69" className="fill-muted-foreground text-[10px] font-mono">
+                2. Budget Cap + Loop Guard
+              </text>
+              <text x="288" y="85" className="fill-muted-foreground text-[10px] font-mono">
+                3. Prompt Cache + Secret Firewall
+              </text>
+
+              <path d="M502 56 H562" stroke="var(--primary)" strokeWidth="2" strokeLinecap="round" />
+              <circle cx="562" cy="56" r="3.5" fill="var(--primary)" />
+
+              <rect x="568" y="16" width="186" height="80" rx="10" className="fill-muted/30 stroke-border" />
+              <text x="586" y="44" className="fill-foreground text-[12px] font-semibold">
+                OpenRouter API
+              </text>
+              <text x="586" y="63" className="fill-muted-foreground text-[10px] font-mono">
+                Vetted Coding &amp; Reasoning
+              </text>
+              <text x="586" y="79" className="fill-muted-foreground text-[10px] font-mono">
+                + $0 Free Tier Rotation
+              </text>
+            </svg>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2 lg:flex-col lg:items-end">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => copyText("http://127.0.0.1:4000/v1", "Base URL")}
+              className="font-mono text-xs"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              http://127.0.0.1:4000/v1
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => copyText("grep GATEWAY_API_KEY .env", "key lookup command")}
+              className="font-mono text-xs"
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              grep GATEWAY_API_KEY .env
+            </Button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => copyText("http://127.0.0.1:4000/v1", "Base URL")}
-            className="font-mono text-xs"
-          >
-            <Copy className="h-3.5 w-3.5" />
-            http://127.0.0.1:4000/v1
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => copyText("grep GATEWAY_API_KEY .env", "key lookup command")}
-            className="font-mono text-xs"
-          >
-            <Terminal className="h-3.5 w-3.5" />
-            grep GATEWAY_API_KEY .env
-          </Button>
-        </div>
-      </CardHeader>
+      </Card>
 
-      <CardContent className="space-y-5">
-        <div className="overflow-x-auto rounded-lg border border-border/70 bg-muted/25 p-3">
-          <svg
-            viewBox="0 0 760 120"
-            className="mx-auto h-auto w-full max-w-3xl"
-            role="img"
-            aria-label="ORP Gateway routing flow diagram"
-          >
-            <rect x="10" y="16" width="190" height="88" rx="10" className="fill-card stroke-border" />
-            <text x="26" y="42" className="fill-foreground text-[12px] font-semibold">
-              Your Clients
-            </text>
-            <text x="26" y="62" className="fill-muted-foreground text-[10px] font-mono">
-              • VS Code (Roo / Continue)
-            </text>
-            <text x="26" y="78" className="fill-muted-foreground text-[10px] font-mono">
-              • Hermes Agent CLI
-            </text>
-            <text x="26" y="94" className="fill-muted-foreground text-[10px] font-mono">
-              • cURL / OpenAI SDK
-            </text>
-
-            <path
-              d="M204 60 H266"
-              stroke="var(--primary)"
-              strokeWidth="2"
-              strokeDasharray="4 3"
-              strokeLinecap="round"
-            />
-            <circle cx="266" cy="60" r="3.5" fill="var(--primary)" />
-
-            <rect
-              x="272"
-              y="12"
-              width="228"
-              height="96"
-              rx="10"
-              className="fill-card"
-              stroke="var(--primary)"
-              strokeOpacity="0.6"
-              strokeWidth="1.5"
-            />
-            <text x="290" y="38" className="fill-foreground text-[12px] font-semibold">
-              ORP Gateway (127.0.0.1:4000)
-            </text>
-            <text x="290" y="57" className="fill-muted-foreground text-[10px] font-mono">
-              1. Bearer Auth (GATEWAY_API_KEY)
-            </text>
-            <text x="290" y="73" className="fill-muted-foreground text-[10px] font-mono">
-              2. Budget Cap + Loop Guard
-            </text>
-            <text x="290" y="89" className="fill-muted-foreground text-[10px] font-mono">
-              3. Prompt Cache + SQLite Ledger
-            </text>
-
-            <path
-              d="M504 60 H564"
-              stroke="var(--primary)"
-              strokeWidth="2"
-              strokeLinecap="round"
-            />
-            <circle cx="564" cy="60" r="3.5" fill="var(--primary)" />
-
-            <rect x="570" y="20" width="180" height="80" rx="10" className="fill-card stroke-border" />
-            <text x="588" y="48" className="fill-foreground text-[12px] font-semibold">
-              OpenRouter API
-            </text>
-            <text x="588" y="67" className="fill-muted-foreground text-[10px] font-mono">
-              Vetted Coding &amp; Reasoning
-            </text>
-            <text x="588" y="83" className="fill-muted-foreground text-[10px] font-mono">
-              + $0 Free Tier Models
-            </text>
-          </svg>
-        </div>
-
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-          <nav
-            aria-label="Client and CLI setup integrations"
-            className="space-y-1 rounded-xl border border-border/70 bg-muted/20 p-2 lg:col-span-4"
-          >
+      <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">
+        <Card className="flex h-full flex-col justify-between p-2.5 lg:col-span-4">
+          <nav aria-label="Client and CLI setup integrations" className="space-y-1">
             {SETUP_GUIDES.map((item) => {
               const Icon = item.icon;
               const isActive = item.id === activeGuide.id;
@@ -540,47 +502,63 @@ export function ConnectGuide() {
             })}
           </nav>
 
-          <div className="space-y-4 lg:col-span-8">
-            <div className="space-y-3 rounded-xl border border-border/70 bg-muted/20 p-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <ActiveIcon className="h-4 w-4 text-primary" />
-                  {activeGuide.label}
+          <div className="mt-3 border-t border-border/60 px-2.5 pt-2.5 font-mono text-[10px] text-muted-foreground">
+            All clients share your local cap, Loop Guard &amp; FinOps ledger.
+          </div>
+        </Card>
+
+        <Card className="flex h-full flex-col justify-between gap-4 p-5 lg:col-span-8">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary">
+                  <ActiveIcon className="h-4 w-4" />
                 </div>
-                <span className="font-mono text-[10px] text-muted-foreground">
-                  {activeGuide.subtitle}
-                </span>
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground">{activeGuide.label}</h3>
+                  <p className="text-[11px] text-muted-foreground">{activeGuide.subtitle}</p>
+                </div>
               </div>
-              <MiniFlowSvg source={activeGuide.flowSource} route={activeGuide.flowRoute} />
-              <div className="space-y-2.5 pt-1">
-                {activeGuide.steps.map((s) => (
-                  <StepRow key={s.num} num={s.num} title={s.title} body={s.body} />
-                ))}
+              <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                <Badge variant="outline">{activeGuide.flowSource}</Badge>
+                <span className="text-primary">→</span>
+                <Badge variant="outline" className="border-primary/30 bg-primary/10 text-primary">
+                  :4000/v1
+                </Badge>
+                <span className="text-primary">→</span>
+                <Badge variant="outline">{activeGuide.flowRoute}</Badge>
               </div>
             </div>
 
-            <div className="relative rounded-xl border border-border/70 bg-background/70 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  <ActiveIcon className="mr-1 h-3 w-3" />
-                  {activeGuide.badgeLabel}
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => copyText(activeGuide.snippet, activeGuide.copyLabel)}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy
-                </Button>
-              </div>
-              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
-                {activeGuide.snippet}
-              </pre>
+            <div className="space-y-3">
+              {activeGuide.steps.map((s) => (
+                <StepRow key={s.num} num={s.num} title={s.title} body={s.body} />
+              ))}
             </div>
           </div>
-        </div>
-      </CardContent>
-    </Card>
+
+          <div className="rounded-xl border border-border/70 bg-muted/30 p-4">
+            <div className="mb-2.5 flex items-center justify-between">
+              <Badge variant="outline" className="font-mono text-[10px]">
+                <ActiveIcon className="mr-1 h-3 w-3" />
+                {activeGuide.badgeLabel}
+              </Badge>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1.5 text-xs"
+                onClick={() => copyText(activeGuide.snippet, activeGuide.copyLabel)}
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy
+              </Button>
+            </div>
+            <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-foreground/85">
+              {activeGuide.snippet}
+            </pre>
+          </div>
+        </Card>
+      </div>
+    </div>
   );
 }
