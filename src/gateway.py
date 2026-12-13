@@ -257,7 +257,7 @@ def _resolve_payload(body: dict[str, Any]) -> tuple[dict[str, Any], str, bool, l
         if effective_fallbacks:
             ordered = model_cooldown.prioritize_healthy([profile.model, *effective_fallbacks])
             payload["model"] = ordered[0]
-            payload["models"] = ordered
+            payload["models"] = ordered[:3]
             fallbacks = ordered[1:]
             payload.setdefault("route", "fallback")
 
