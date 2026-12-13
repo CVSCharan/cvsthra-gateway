@@ -31,11 +31,15 @@ cd orp-gateway
 uv sync --locked
 ```
 
-### Step 2 — Initialize Config & Database
+### Step 2 — Initialize Config & Database (or 1-Command `setup`)
 ```bash
+# 1-command gh-style setup (writes ~/.config/orp-gateway/.env & starts background daemon)
+orp-gateway setup
+
+# Or inside a cloned repo:
 uv run orp-gateway init
 ```
-This creates `.env` from `.env.example`, generates a random local `GATEWAY_API_KEY`, prompts for your `OPENROUTER_API_KEY` (you can also edit `.env` later), and initializes SQLite + log directories.
+`init` / `setup` creates `.env` from `.env.example`, generates a random local `GATEWAY_API_KEY`, prompts for your `OPENROUTER_API_KEY` (you can also edit `.env` later), and initializes SQLite + log directories.
 
 ### Step 3 — Verify Your Setup
 ```bash
@@ -57,6 +61,7 @@ uv run orp-gateway serve
 
 | Command | Description |
 | :--- | :--- |
+| `orp-gateway setup` | One-command `gh`-style setup (`~/.config/orp-gateway/.env` + background OS daemon). |
 | `orp-gateway init` | Creates `.env`, generates `GATEWAY_API_KEY`, and initializes SQLite & log directories. |
 | `orp-gateway serve` | Starts the local gateway & Web UI strictly on loopback (`127.0.0.1` or `::1`). |
 | `orp-gateway doctor` | Checks Python `>=3.11`, `.env`, port `4000`, and writable dirs (`--network` tests OpenRouter; `--bundle` exports sanitized JSON diagnostics). |
