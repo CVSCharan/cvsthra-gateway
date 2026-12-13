@@ -96,6 +96,50 @@ def cmd_init(
     return 0
 
 
+def cmd_setup(
+    repo_root: Path | None = None,
+    openrouter_key: str | None = None,
+    non_interactive: bool = False,
+    no_service: bool = False,
+    dry_run: bool = False,
+) -> int:
+    """One-command gh-style setup: configure .env + start background OS daemon."""
+    if repo_root is not None:
+        target_root = repo_root
+    elif (BASE_DIR / "pyproject.toml").exists():
+        target_root = BASE_DIR
+    else:
+        target_root = Path.home() / ".config" / "orp-gateway"
+        target_root.mkdir(parents=True, exist_ok=True)
+
+    rc = cmd_init(repo_root=target_root, non_interactive=bool(openrouter_key) or non_interactive)
+    if rc != 0:
+        return rc
+
+    if openrouter_key and openrouter_key.strip():
+        env_file = target_root / ".env"
+        text = env_file.read_text(encoding="utf-8")
+        if "sk-or-v1-replace-me" in text:
+            text = text.replace("sk-or-v1-replace-me", openrouter_key.strip())
+        else:
+            lines = [ln for ln in text.splitlines() if not ln.startswith("OPENROUTER_API_KEY=")]
+            lines.insert(0, f"OPENROUTER_API_KEY={openrouter_key.strip()}")
+            text = "\n".join(lines) + "\n"
+        env_file.write_text(text, encoding="utf-8")
+        _set_secret_file_permissions(env_file)
+
+    if not no_service:
+        install_rc = cmd_service("install", dry_run=dry_run)
+        if install_rc != 0:
+            return install_rc
+
+    print("\nORP Gateway is ready! You can close this terminal.")
+    print("  IDE Base URL: http://127.0.0.1:4000/v1")
+    print("  Web Cockpit:  http://127.0.0.1:4000/")
+    print("  Stop anytime: orp-gateway service stop")
+    return 0
+
+
 def cmd_serve(host: str = "127.0.0.1", port: int = 4000) -> int:
     """Start the local FastAPI gateway strictly on a loopback address."""
     if not _is_loopback(host):
@@ -510,6 +554,15 @@ def build_parser() -> argparse.ArgumentParser:
     init_p = sub.add_parser("init", help="Initialize .env and data/log directories")
     init_p.add_argument("--non-interactive", action="store_true", help="Skip API key prompt")
 
+    setup_p = sub.add_parser(
+        "setup",
+        help="One-command gh-style setup (.env + background OS service)",
+    )
+    setup_p.add_argument("--openrouter-key", default=None, help="Set OPENROUTER_API_KEY")
+    setup_p.add_argument("--non-interactive", action="store_true", help="Skip API key prompt")
+    setup_p.add_argument("--no-service", action="store_true", help="Skip OS service install/start")
+    setup_p.add_argument("--dry-run", action="store_true", help="Preview service install/start")
+
     serve_p = sub.add_parser("serve", help="Run the local gateway on 127.0.0.1")
     serve_p.add_argument(
         "--host", default="127.0.0.1", help="Loopback bind host (127.0.0.1 or ::1)"
@@ -607,6 +660,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "init":
         return cmd_init(non_interactive=args.non_interactive)
+    if args.command == "setup":
+        return cmd_setup(
+            openrouter_key=args.openrouter_key,
+            non_interactive=args.non_interactive,
+            no_service=args.no_service,
+            dry_run=args.dry_run,
+        )
     if args.command == "serve":
         return cmd_serve(host=args.host, port=args.port)
     if args.command == "doctor":

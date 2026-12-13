@@ -28,3 +28,15 @@ def test_clean_machine_init_doctor_and_health(tmp_path: Path, monkeypatch) -> No
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
+
+
+def test_clean_machine_setup_with_key_and_dry_run_service(tmp_path: Path) -> None:
+    rc = cli.cmd_setup(
+        repo_root=tmp_path,
+        openrouter_key="sk-or-v1-setupacceptance9999",
+        dry_run=True,
+    )
+    assert rc == 0
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "sk-or-v1-setupacceptance9999" in env_text
+    assert "sk-or-v1-replace-me" not in env_text
