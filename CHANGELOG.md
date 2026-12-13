@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-13
+
+### Added
+- **Platform Overview (`#home`) Interactive Pipeline Tour (`OverviewView.tsx`, `App.tsx`, `HelpDialog.tsx`):** Added an interactive 4-node Local Routing Pipeline tour (`IDE & CLI Clients -> ORP Guard & Cap -> Master Brain -> Smart Routes`) with live monthly spend badge and 6-card feature hub for 1-click navigation.
+- **Top-Bar `Disconnect` Button (`App.tsx`, `GatewayContext.tsx`):** Added a 1-click `Disconnect` (`LogOut`) button next to `API Key Set` that clears the stored `GATEWAY_API_KEY` and pauses loopback `/api/local-session` auto-connect via `sessionStorage` until the user clicks `Connect` again.
+- **Updated UI Documentation (`web/README.md`):** Documented `OverviewView.tsx`, the 5-Model Trading Chart, sticky-sidebar `ModelDetailPage`, global Light/Dark CSS theme tokens, divider-free `PageHeader`, and sidebar `IDE Setup`.
+
 ## [0.6.0] - 2026-12-13
 
 ### Added
