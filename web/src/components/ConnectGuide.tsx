@@ -5,6 +5,35 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
+const CLI_DAEMON_SNIPPET = `# 1. Install globally once (no repo clone needed)
+uv tool install git+https://github.com/CVSCharan/orp-gateway.git
+
+# 2. Run 1-command setup (creates ~/.config/orp-gateway/.env & starts background daemon)
+orp-gateway setup
+
+# You can now close your terminal — gateway stays running at http://127.0.0.1:4000
+orp-gateway service status
+orp-gateway spend
+
+# Optional: Always-On Cloud Runner CLI (orp-cloud)
+orp-cloud login --api-url https://your-orp-cloud.fly.dev --token <YOUR_JWT>
+orp-cloud run "Fix failing tests" --mode review --watch`;
+
+const MCP_IDE_SNIPPET = `// Cursor / Antigravity / Windsurf — MCP Server Config (mcp_config.json)
+{
+  "mcpServers": {
+    "orp-gateway": {
+      "command": "orp-gateway",
+      "args": ["mcp"]
+    }
+  }
+}
+
+// OpenAI-Compatible Base URL (for Cursor / Windsurf custom model settings)
+Base URL: http://127.0.0.1:4000/v1
+API Key:  <GATEWAY_API_KEY from ~/.config/orp-gateway/.env>
+Models:   router/coding, router/plan, router/fast, router/auto`;
+
 const ROO_SNIPPET = `Provider: OpenAI Compatible
 Base URL: http://127.0.0.1:4000/v1
 API Key:  <GATEWAY_API_KEY from .env>
@@ -234,15 +263,60 @@ export function ConnectGuide() {
           </svg>
         </div>
 
-        <Tabs defaultValue="roo">
+        <Tabs defaultValue="cli">
           <TabsList className="flex-wrap h-auto">
+            <TabsTrigger value="cli">
+              <Terminal className="mr-1.5 h-3.5 w-3.5" />
+              CLI &amp; Daemon
+            </TabsTrigger>
             <TabsTrigger value="roo">VS Code · Roo Code</TabsTrigger>
             <TabsTrigger value="continue">VS Code · Continue</TabsTrigger>
             <TabsTrigger value="claude">Claude Code</TabsTrigger>
             <TabsTrigger value="opencode">OpenCode · Codex</TabsTrigger>
+            <TabsTrigger value="mcp">Cursor · Antigravity · MCP</TabsTrigger>
             <TabsTrigger value="hermes">Hermes Agent</TabsTrigger>
             <TabsTrigger value="sdk">cURL / OpenAI SDK</TabsTrigger>
           </TabsList>
+
+          <TabsContent value="cli" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
+              <MiniFlowSvg source="orp-gateway setup" route="OS Daemon :4000" />
+              <StepRow
+                num="01"
+                title="Install Globally Without Cloning"
+                body="Install once via uv tool install — works from any project directory just like gh."
+              />
+              <StepRow
+                num="02"
+                title="Run orp-gateway setup (Background Daemon)"
+                body="Saves ~/.config/orp-gateway/.env (0600) and starts launchd / systemd / Task Scheduler so you can close your terminal."
+              />
+              <StepRow
+                num="03"
+                title="Optional: orp-cloud CLI for Remote Runs"
+                body="Dispatch tasks with orp-cloud run when your laptop is off and approve diffs via orp-cloud approve."
+              />
+            </div>
+            <div className="relative rounded-lg border border-border/70 bg-background/70 p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  <Terminal className="mr-1 h-3 w-3" />
+                  Zero-Clone CLI &amp; Daemon
+                </Badge>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => copyText(CLI_DAEMON_SNIPPET, "CLI & Daemon setup")}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy
+                </Button>
+              </div>
+              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
+                {CLI_DAEMON_SNIPPET}
+              </pre>
+            </div>
+          </TabsContent>
 
           <TabsContent value="roo" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
@@ -397,6 +471,45 @@ export function ConnectGuide() {
               </div>
               <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
                 {OPENCODE_SNIPPET}
+              </pre>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="mcp" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
+              <MiniFlowSvg source="Cursor / Antigravity" route="orp-gateway mcp" />
+              <StepRow
+                num="01"
+                title="Register Stdio MCP Server"
+                body="Add orp-gateway mcp to mcp_config.json to expose live budget, Master Brain Top-5, and worktree tools."
+              />
+              <StepRow
+                num="02"
+                title="Optional: Custom OpenAI Base URL"
+                body="Point Cursor or Windsurf custom models to http://127.0.0.1:4000/v1 with router/coding."
+              />
+              <StepRow
+                num="03"
+                title="Protected by Local Budget & Secret Guard"
+                body="All tool calls share your $15/mo hard cap and outbound secret redaction."
+              />
+            </div>
+            <div className="relative rounded-lg border border-border/70 bg-background/70 p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  mcp_config.json / Base URL
+                </Badge>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => copyText(MCP_IDE_SNIPPET, "MCP & Cursor config")}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy
+                </Button>
+              </div>
+              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
+                {MCP_IDE_SNIPPET}
               </pre>
             </div>
           </TabsContent>
