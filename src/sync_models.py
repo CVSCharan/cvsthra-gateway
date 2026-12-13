@@ -37,7 +37,10 @@ def _prompt_price(model: dict[str, Any]) -> float:
 
 
 def _is_text_output_model(model: dict[str, Any]) -> bool:
-    """Return True if model supports text output (excludes audio/image-only models)."""
+    """Return True if model supports text chat output (excludes audio/music/image-only models)."""
+    mid = str(model.get("id") or "").lower()
+    if any(token in mid for token in ("lyria", "imagen", "dall-e", "tts", "whisper")):
+        return False
     arch = model.get("architecture")
     if not isinstance(arch, dict):
         return True
