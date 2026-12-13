@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **1-Command IDE Auto-Config & `--version` (`src/cli.py`, `tests/test_cli_connect.py`):** Added `orp-gateway connect <opencode|claude|cursor|continue> [--port 4000] [--dry-run]` with automatic `.bak` backups before merging existing configs, plus `-V` / `--version`.
 
+### Fixed & Changed
+- **Manual `Disconnect` Persistence (`web/src/lib/GatewayContext.tsx`):** Fixed `refreshAll()` falling back to `/api/local-session` `.env` auto-connect after a manual `Disconnect` (`orp_manual_disconnect=1` in `localStorage`).
+- **UI & Scroll Polish (`web/src/index.css`, `web/src/components/ui/dotted-meter.tsx`):** Locked `html, body` background/foreground to `var(--background)` / `var(--foreground)` with `overscroll-behavior: none` and `overflow-x: clip`, and upgraded `DottedMeter` from dot pills to sleek `h-2` precision progress bars.
+
 ## [0.6.1] - 2026-12-13
 
 ### Added
