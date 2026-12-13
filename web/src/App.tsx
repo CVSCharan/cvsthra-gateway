@@ -10,6 +10,7 @@ import {
   ChevronRight,
   FlaskConical,
   HelpCircle,
+  Home,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -46,6 +47,9 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ChatView } from "@/components/views/ChatView";
 
+const OverviewView = lazy(() =>
+  import("@/components/views/OverviewView").then((m) => ({ default: m.OverviewView })),
+);
 const FinOpsView = lazy(() =>
   import("@/components/views/FinOpsView").then((m) => ({ default: m.FinOpsView })),
 );
@@ -70,6 +74,7 @@ import { GatewayProvider } from "@/lib/GatewayContext";
 import { useGateway } from "@/lib/useGateway";
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof MessageSquare }> = [
+  { id: "home", label: "Overview", icon: Home },
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "spend", label: "Usage & Budget", icon: Activity },
   { id: "brain", label: "Models", icon: Brain },
@@ -673,6 +678,14 @@ function GatewayShell() {
                   </div>
                 }
               >
+                {tab === "home" && (
+                  <OverviewView
+                    health={health}
+                    currency={currency}
+                    modelCount={masterBrain?.total_models ?? 0}
+                    onNavigate={(nextTab) => setTab(nextTab)}
+                  />
+                )}
                 {tab === "spend" && (
                   <FinOpsView
                     apiKey={apiKey}

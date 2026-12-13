@@ -15,6 +15,20 @@ const HELP_SECTIONS: Record<
   HelpSection,
   { title: string; summary: string; items: Array<{ name: string; desc: string }> }
 > = {
+  home: {
+    title: "Platform Overview",
+    summary: "Interactive local routing pipeline and quick links to every cockpit feature.",
+    items: [
+      {
+        name: "Live Routing Pipeline",
+        desc: "Click any stage (IDE Clients -> ORP Guard -> Master Brain -> Smart Routes) to inspect how requests are protected and routed.",
+      },
+      {
+        name: "Feature Hub",
+        desc: "Jump directly into Chat, Top Picks, Usage & Budget, Smart Routes, IDE Setup, or Doctor & Logs.",
+      },
+    ],
+  },
   login: {
     title: "Initial Login & Setup",
     summary: "Connect your browser and IDE to your local loopback gateway.",
