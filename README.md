@@ -76,6 +76,7 @@ uv run orp-gateway serve
 | `orp-gateway rank` | Displays UCB1 outcome-feedback rankings per role from SQLite telemetry. |
 | `orp-gateway digest` | Prints daily FinOps analytics digest (`--send` pushes to Telegram). |
 | `orp-gateway worktree` | Manages ParaDev-style isolated `.worktrees/` (`create`, `list`, `diff`, `merge`, `remove`). |
+| `orp-gateway connect <ide>` | Auto-configures `opencode`, `claude`, `cursor`, or `continue` with `.bak` backup. |
 
 ---
 

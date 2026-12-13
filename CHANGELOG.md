@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **1-Command IDE Auto-Config & `--version` (`src/cli.py`, `tests/test_cli_connect.py`):** Added `orp-gateway connect <opencode|claude|cursor|continue> [--port 4000] [--dry-run]` with automatic `.bak` backups before merging existing configs, plus `-V` / `--version`.
+
 ## [0.6.1] - 2026-12-13
 
 ### Added
