@@ -43,6 +43,7 @@ export interface GatewayContextValue {
   keyInput: string;
   setKeyInput: (next: string) => void;
   connected: boolean;
+  disconnect: () => void;
   connecting: boolean;
   health: HealthResponse | null;
   spend: SpendResponse | null;

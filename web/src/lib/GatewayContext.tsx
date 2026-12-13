@@ -224,7 +224,10 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
     async (overrideKey?: string) => {
       await refreshHealth();
       let k = (overrideKey ?? apiKey).trim();
-      if (!k && sessionStorage.getItem("orp_manual_disconnect") !== "1") {
+      if (overrideKey && overrideKey.trim()) {
+        localStorage.removeItem("orp_manual_disconnect");
+      }
+      if (!k && localStorage.getItem("orp_manual_disconnect") !== "1") {
         try {
           const localRes = await fetch("/api/local-session");
           if (localRes.ok) {
@@ -328,6 +331,17 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
     };
   }, [refreshHealth]);
 
+  const disconnect = useCallback(() => {
+    localStorage.setItem("orp_manual_disconnect", "1");
+    setStoredKey("");
+    setApiKey("");
+    setKeyInput("");
+    setConnected(false);
+    setSpend(null);
+    setProfiles({});
+    toast.info("Disconnected from ORP Gateway.");
+  }, []);
+
   const parallel = useParallelTasks(() => refreshAll());
 
   const refreshFreeModels = useCallback(async () => {
@@ -422,6 +436,7 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
         keyInput,
         setKeyInput,
         connected,
+        disconnect,
         connecting,
         health,
         spend,

@@ -126,6 +126,7 @@ function GatewayShell() {
     keyInput,
     setKeyInput,
     connected,
+    disconnect,
     connecting,
     health,
     spend,
@@ -192,7 +193,7 @@ function GatewayShell() {
 
   function handleConnect() {
     const clean = keyInput.trim();
-    sessionStorage.removeItem("orp_manual_disconnect");
+    localStorage.removeItem("orp_manual_disconnect");
     setStoredKey(clean);
     setApiKey(clean);
     setShowKeyEdit(false);
@@ -200,12 +201,8 @@ function GatewayShell() {
   }
 
   function handleDisconnect() {
-    sessionStorage.setItem("orp_manual_disconnect", "1");
-    setStoredKey("");
-    setApiKey("");
-    setKeyInput("");
     setShowKeyEdit(false);
-    void refreshAll("");
+    disconnect();
   }
 
   const activeNav = NAV_ITEMS.find((n) => n.id === tab);
