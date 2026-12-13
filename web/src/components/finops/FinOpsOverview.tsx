@@ -2,6 +2,7 @@ import { Activity, Bell, Coins, Database, Send } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DottedMeter } from "@/components/ui/dotted-meter";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { InfoTip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatCost, type CurrencyCode, type DailyMetric, type SpendResponse } from "@/lib/api";
@@ -53,10 +54,11 @@ export function FinOpsOverview({
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold font-mono">{formatCost(spent, currency, rate)}</div>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-secondary">
-              <div
-                className={`h-full transition-all ${spent >= soft ? "bg-amber-500" : "bg-primary"}`}
-                style={{ width: `${pct}%` }}
+            <div className="mt-2">
+              <DottedMeter
+                percent={pct}
+                dots={22}
+                activeClass={spent >= soft ? "bg-amber-500" : "bg-primary"}
               />
             </div>
             <p className="mt-1.5 text-[11px] text-muted-foreground">

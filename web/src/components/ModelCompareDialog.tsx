@@ -2,6 +2,7 @@ import { CheckCircle2, MessageSquare, Scale, Sparkles, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { DottedMeter } from "@/components/ui/dotted-meter";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatPrice1M, type MasterBrainModel } from "@/lib/api";
 import { useGateway } from "@/lib/useGateway";
@@ -89,12 +90,11 @@ export function ModelCompareMatrix({
                     {m.master_score}
                   </span>
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className={`h-full rounded-full transition-all ${SERIES_COLORS[idx % 4]}`}
-                    style={{ width: `${Math.min(100, Math.max(4, m.master_score))}%` }}
-                  />
-                </div>
+                <DottedMeter
+                  percent={Math.min(100, Math.max(4, m.master_score))}
+                  dots={24}
+                  activeClass={SERIES_COLORS[idx % 4]}
+                />
                 <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
                   <span>Prior {m.breakdown.paper_prior}</span>
                   <span>Local {m.breakdown.local_reliability}</span>
@@ -125,18 +125,18 @@ export function ModelCompareMatrix({
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    <div className="h-1.5 overflow-hidden rounded-full bg-muted" title={`Context: ${fmtTokens(m.context_length)}`}>
-                      <div
-                        className={`h-full rounded-full ${SERIES_COLORS[idx % 4]}`}
-                        style={{ width: `${ctxPct}%` }}
-                      />
-                    </div>
-                    <div className="h-1.5 overflow-hidden rounded-full bg-muted" title={`Est. Turn Cost: ${est.label}`}>
-                      <div
-                        className={`h-full rounded-full opacity-75 ${SERIES_COLORS[idx % 4]}`}
-                        style={{ width: `${costPct}%` }}
-                      />
-                    </div>
+                    <DottedMeter
+                      percent={ctxPct}
+                      dots={14}
+                      activeClass={SERIES_COLORS[idx % 4]}
+                      title={`Context: ${fmtTokens(m.context_length)}`}
+                    />
+                    <DottedMeter
+                      percent={costPct}
+                      dots={14}
+                      activeClass={SERIES_COLORS[idx % 4]}
+                      title={`Est. Turn Cost: ${est.label}`}
+                    />
                   </div>
                 </div>
               );

@@ -44,6 +44,7 @@ import { SettingsDialog } from "@/components/SettingsDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { DottedMeter } from "@/components/ui/dotted-meter";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ChatView } from "@/components/views/ChatView";
@@ -443,18 +444,13 @@ function GatewayShell() {
                 const cap = Math.max(0.01, health?.monthly_cap_usd ?? 15);
                 const pct = Math.min(100, Math.round(((health?.month_spend_usd ?? 0) / cap) * 100));
                 return (
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${
-                        pct >= 95
-                          ? "bg-destructive"
-                          : pct >= 70
-                            ? "bg-amber-500"
-                            : "bg-primary"
-                      }`}
-                      style={{ width: `${Math.max(2, pct)}%` }}
-                    />
-                  </div>
+                  <DottedMeter
+                    percent={Math.max(5, pct)}
+                    dots={16}
+                    activeClass={
+                      pct >= 95 ? "bg-destructive" : pct >= 70 ? "bg-amber-500" : "bg-primary"
+                    }
+                  />
                 );
               })()}
             </div>
