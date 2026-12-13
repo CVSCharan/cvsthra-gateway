@@ -224,7 +224,7 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
     async (overrideKey?: string) => {
       await refreshHealth();
       let k = (overrideKey ?? apiKey).trim();
-      if (!k) {
+      if (!k && sessionStorage.getItem("orp_manual_disconnect") !== "1") {
         try {
           const localRes = await fetch("/api/local-session");
           if (localRes.ok) {
@@ -243,7 +243,7 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
           // ignore local-session fallback failure
         }
       }
-      if (!k) {
+      if (!k && sessionStorage.getItem("orp_manual_disconnect") !== "1") {
         setConnected(false);
         return;
       }

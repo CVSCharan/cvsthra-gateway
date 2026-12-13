@@ -17,6 +17,7 @@ import {
   ListFilter,
   ListOrdered,
   Loader2,
+  LogOut,
   Menu,
   MessageSquare,
   Moon,
@@ -190,10 +191,20 @@ function GatewayShell() {
 
   function handleConnect() {
     const clean = keyInput.trim();
+    sessionStorage.removeItem("orp_manual_disconnect");
     setStoredKey(clean);
     setApiKey(clean);
     setShowKeyEdit(false);
     void refreshAll(clean);
+  }
+
+  function handleDisconnect() {
+    sessionStorage.setItem("orp_manual_disconnect", "1");
+    setStoredKey("");
+    setApiKey("");
+    setKeyInput("");
+    setShowKeyEdit(false);
+    void refreshAll("");
   }
 
   const activeNav = NAV_ITEMS.find((n) => n.id === tab);
@@ -538,16 +549,33 @@ function GatewayShell() {
                 </Button>
               </>
             ) : (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowKeyEdit(true)}
-                className="h-8 gap-1.5 text-xs"
-                title="Change GATEWAY_API_KEY"
-              >
-                <KeyRound className="h-3.5 w-3.5 text-emerald-500" />
-                <span className="hidden sm:inline">API Key Set</span>
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowKeyEdit(true)}
+                  className="h-8 gap-1.5 text-xs"
+                  title="Change GATEWAY_API_KEY"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-emerald-500" />
+                  <span className="hidden sm:inline">API Key Set</span>
+                </Button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      onClick={handleDisconnect}
+                      aria-label="Disconnect"
+                      title="Disconnect (clear stored key)"
+                      className="h-8 w-8"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Disconnect</TooltipContent>
+                </Tooltip>
+              </div>
             )}
             {connected && (
               <Tooltip>
