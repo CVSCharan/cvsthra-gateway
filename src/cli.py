@@ -546,9 +546,110 @@ def cmd_brain(refresh: bool = False, category: str = "code", repo_root: Path | N
     return 0
 
 
+def cmd_connect(
+    target: str,
+    *,
+    port: int = 4000,
+    dry_run: bool = False,
+    home_dir: Path | None = None,
+    cwd_dir: Path | None = None,
+) -> int:
+    """Auto-configure supported IDE/CLI harnesses to route through ORP Gateway."""
+    import shutil
+
+    root = BASE_DIR
+    env_file = root / ".env"
+    settings = Settings(_env_file=env_file if env_file.exists() else None)
+    gw_key = settings.gateway_api_key
+    home = home_dir or Path.home()
+    cwd = cwd_dir or Path.cwd()
+    base_url = f"http://127.0.0.1:{port}/v1"
+
+    def _merge_json(path: Path, patch: dict[str, object]) -> None:
+        existing: dict[str, object] = {}
+        if path.exists():
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                existing = {}
+        for k, v in patch.items():
+            if isinstance(v, dict) and isinstance(existing.get(k), dict):
+                merged = dict(existing[k])  # type: ignore[arg-type]
+                merged.update(v)
+                existing[k] = merged
+            else:
+                existing[k] = v
+        rendered = json.dumps(existing, indent=2) + "\n"
+        if dry_run:
+            print(f"[dry-run] Would write {path}:\n{rendered}")
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            shutil.copy2(path, path.with_suffix(path.suffix + ".bak"))
+        path.write_text(rendered, encoding="utf-8")
+        print(f"Configured {target} at {path}")
+
+    key = target.strip().lower()
+    if key == "opencode":
+        _merge_json(
+            cwd / "opencode.json",
+            {
+                "provider": {
+                    "orp-gateway": {
+                        "npm": "@ai-sdk/openai-compatible",
+                        "options": {"baseURL": base_url, "apiKey": "{env:GATEWAY_API_KEY}"},
+                    }
+                }
+            },
+        )
+        return 0
+    if key == "claude":
+        _merge_json(
+            home / ".claude" / "settings.json",
+            {
+                "env": {
+                    "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
+                    "ANTHROPIC_AUTH_TOKEN": gw_key,
+                }
+            },
+        )
+        return 0
+    if key == "cursor":
+        _merge_json(
+            home / ".cursor" / "mcp.json",
+            {"mcpServers": {"orp-gateway": {"command": "orp-gateway", "args": ["mcp"]}}},
+        )
+        return 0
+    if key == "continue":
+        _merge_json(
+            home / ".continue" / "config.json",
+            {
+                "models": [
+                    {
+                        "title": "ORP Gateway (Smart Route)",
+                        "provider": "openai",
+                        "model": "router/auto",
+                        "apiBase": base_url,
+                        "apiKey": gw_key,
+                    }
+                ]
+            },
+        )
+        return 0
+    print(f"Unknown target '{target}'. Choose: opencode, claude, cursor, continue.")
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the orp-gateway CLI argument parser."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        pkg_ver = version("orp-gateway")
+    except PackageNotFoundError:
+        pkg_ver = "0.6.1"
     parser = argparse.ArgumentParser(prog="orp-gateway", description="ORP Gateway CLI")
+    parser.add_argument("-V", "--version", action="version", version=f"orp-gateway {pkg_ver}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     init_p = sub.add_parser("init", help="Initialize .env and data/log directories")
@@ -652,6 +753,12 @@ def build_parser() -> argparse.ArgumentParser:
     budget_p.add_argument("--soft", type=float, default=None, help="Soft alert threshold (USD)")
     budget_p.add_argument("--cap", type=float, default=None, help="Monthly hard cap (USD)")
     sub.add_parser("mcp", help="Run stdio MCP server (budget, Master Brain, and worktrees)")
+    conn_p = sub.add_parser("connect", help="Auto-configure an IDE/CLI harness for ORP Gateway")
+    conn_p.add_argument(
+        "target", choices=["opencode", "claude", "cursor", "continue"], help="Target harness"
+    )
+    conn_p.add_argument("--port", type=int, default=4000, help="Gateway loopback port")
+    conn_p.add_argument("--dry-run", action="store_true", help="Preview config without writing")
     return parser
 
 
@@ -698,6 +805,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cmd_budget(soft=args.soft, cap=args.cap)
     if args.command == "mcp":
         return cmd_mcp()
+    if args.command == "connect":
+        return cmd_connect(target=args.target, port=args.port, dry_run=args.dry_run)
     return 1
 
 
