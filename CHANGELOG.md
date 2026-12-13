@@ -6,7 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-13
+
 ### Added
+- **De-Boxed Sidebar IDE Setup & Refined `PageHeader` (`ConnectGuide.tsx`, `page-header.tsx`):** Converted **IDE Setup** into an equal-height 2-column sidebar cockpit with `CLI & Daemon` (`orp-gateway setup` + `orp-cloud` CLI) and `Cursor · Antigravity · MCP` guides, and removed the redundant bottom divider from `PageHeader`.
 - **1-Command `gh`-Style `orp-gateway setup` (`src/cli.py`, `tests/test_clean_acceptance.py`):** Configures `~/.config/orp-gateway/.env` (`0600`) when run outside a cloned repo and installs/starts the OS background daemon (`launchd` / `systemd` / Task Scheduler) so users can close the terminal immediately (`102` pytest passed).
 - **`:free` Tier Hardening (`src/gateway.py`, `tests/test_gateway.py`):** Added `429` to `_TRANSIENT_STATUS_CODES` for immediate cooldown & failover, auto-populated `router/free` fallbacks from Master Brain's top `:free` models, and enriched OpenRouter `404` data-policy errors with an actionable `orp_hint` (`https://openrouter.ai/settings/privacy`).
 - **Playwright E2E Regression Suite (`web/e2e/regressions.spec.ts`, `web/playwright.config.ts`):** Added live headless Chromium tests covering `/api/master-brain/endpoints` (zero `404`s), Theme Preset `--primary` updates, `ModelDetailPage` ScrollSpy & `:nitro`/`:floor`, `Workspaces` vs. `Isolated Worktrees`, and `Doctor & Logs` (`5` passed).
