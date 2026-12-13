@@ -1,9 +1,9 @@
-import { Code2, Copy, Terminal } from "lucide-react";
+import { useState } from "react";
+import { Bot, ChevronRight, Code2, Copy, Cpu, Globe, Layers, Terminal, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const CLI_DAEMON_SNIPPET = `# 1. Install globally once (no repo clone needed)
 uv tool install git+https://github.com/CVSCharan/orp-gateway.git
@@ -155,7 +155,251 @@ function StepRow({ num, title, body }: { num: string; title: string; body: strin
   );
 }
 
+interface SetupGuideItem {
+  id: string;
+  label: string;
+  subtitle: string;
+  icon: typeof Terminal;
+  flowSource: string;
+  flowRoute: string;
+  badgeLabel: string;
+  copyLabel: string;
+  snippet: string;
+  steps: Array<{ num: string; title: string; body: string }>;
+}
+
+const SETUP_GUIDES: SetupGuideItem[] = [
+  {
+    id: "cli",
+    label: "CLI & Daemon",
+    subtitle: "Zero-clone + background service",
+    icon: Terminal,
+    flowSource: "orp-gateway setup",
+    flowRoute: "OS Daemon :4000",
+    badgeLabel: "Zero-Clone CLI & Daemon",
+    copyLabel: "CLI & Daemon setup",
+    snippet: CLI_DAEMON_SNIPPET,
+    steps: [
+      {
+        num: "01",
+        title: "Install Globally Without Cloning",
+        body: "Install once via uv tool install — works from any project directory just like gh.",
+      },
+      {
+        num: "02",
+        title: "Run orp-gateway setup (Background Daemon)",
+        body: "Saves ~/.config/orp-gateway/.env (0600) and starts launchd / systemd / Task Scheduler so you can close your terminal.",
+      },
+      {
+        num: "03",
+        title: "Optional: orp-cloud CLI for Remote Runs",
+        body: "Dispatch tasks with orp-cloud run when your laptop is off and approve diffs via orp-cloud approve.",
+      },
+    ],
+  },
+  {
+    id: "roo",
+    label: "VS Code · Roo Code",
+    subtitle: "OpenAI Compatible + modes",
+    icon: Code2,
+    flowSource: "Roo Code",
+    flowRoute: "router/coding",
+    badgeLabel: "Roo Code Settings",
+    copyLabel: "Roo Code settings",
+    snippet: ROO_SNIPPET,
+    steps: [
+      {
+        num: "01",
+        title: "Open Roo Code / Cline API Settings",
+        body: "Set API Provider to OpenAI Compatible.",
+      },
+      {
+        num: "02",
+        title: "Enter Local Gateway URL & Key",
+        body: "Use http://127.0.0.1:4000/v1 and your GATEWAY_API_KEY from .env.",
+      },
+      {
+        num: "03",
+        title: "Assign Mode Profiles",
+        body: "Map Architect → router/plan, Code → router/coding, Ask → router/fast.",
+      },
+    ],
+  },
+  {
+    id: "continue",
+    label: "VS Code · Continue",
+    subtitle: "Tab autocomplete FIM",
+    icon: Layers,
+    flowSource: "Continue FIM",
+    flowRoute: "autocomplete",
+    badgeLabel: "~/.continue/config.yaml",
+    copyLabel: "Continue config",
+    snippet: CONTINUE_SNIPPET,
+    steps: [
+      {
+        num: "01",
+        title: "Open Continue Config",
+        body: "Edit ~/.continue/config.yaml in VS Code.",
+      },
+      {
+        num: "02",
+        title: "Point Tab Autocomplete to router/autocomplete",
+        body: "Keeps inline FIM completions fast and separated from multi-file coding.",
+      },
+      {
+        num: "03",
+        title: "Save & Reload Window",
+        body: "Requests appear automatically in FinOps Spend.",
+      },
+    ],
+  },
+  {
+    id: "claude",
+    label: "Claude Code",
+    subtitle: "Native /v1/messages",
+    icon: Cpu,
+    flowSource: "Claude Code",
+    flowRoute: "/v1/messages",
+    badgeLabel: "Claude Code CLI",
+    copyLabel: "Claude Code env",
+    snippet: CLAUDE_CODE_SNIPPET,
+    steps: [
+      {
+        num: "01",
+        title: "Set ANTHROPIC_BASE_URL & Auth Token",
+        body: "ORP Gateway natively translates Anthropic /v1/messages (streaming & tool_use).",
+      },
+      {
+        num: "02",
+        title: "Run Claude Code Against Any Profile",
+        body: "Use router/coding, router/plan, or router/auto with full Loop Guard & Budget Cap.",
+      },
+      {
+        num: "03",
+        title: "Outbound Secret Firewall Active",
+        body: "Accidental sk-/ghp_/AKIA tokens are automatically redacted before leaving localhost.",
+      },
+    ],
+  },
+  {
+    id: "opencode",
+    label: "OpenCode · Codex",
+    subtitle: "opencode.json + /v1/responses",
+    icon: Globe,
+    flowSource: "OpenCode / Codex",
+    flowRoute: "/v1/responses",
+    badgeLabel: "opencode.json / Codex CLI",
+    copyLabel: "OpenCode config",
+    snippet: OPENCODE_SNIPPET,
+    steps: [
+      {
+        num: "01",
+        title: "Add opencode.json Provider",
+        body: "Point OpenCode's @ai-sdk/openai-compatible provider to http://127.0.0.1:4000/v1.",
+      },
+      {
+        num: "02",
+        title: "Supports /v1/chat/completions & /v1/responses",
+        body: "Codex CLI and modern OpenAI SDKs work natively with streaming, tool calls, and budget caps.",
+      },
+      {
+        num: "03",
+        title: "Optional Local MCP Tools",
+        body: "Attach `uv run orp-gateway mcp` so OpenCode can check remaining budget or create worktrees.",
+      },
+    ],
+  },
+  {
+    id: "mcp",
+    label: "Cursor · Antigravity · MCP",
+    subtitle: "mcp_config.json + Base URL",
+    icon: Wrench,
+    flowSource: "Cursor / Antigravity",
+    flowRoute: "orp-gateway mcp",
+    badgeLabel: "mcp_config.json / Base URL",
+    copyLabel: "MCP & Cursor config",
+    snippet: MCP_IDE_SNIPPET,
+    steps: [
+      {
+        num: "01",
+        title: "Register Stdio MCP Server",
+        body: "Add orp-gateway mcp to mcp_config.json to expose live budget, Master Brain Top-5, and worktree tools.",
+      },
+      {
+        num: "02",
+        title: "Optional: Custom OpenAI Base URL",
+        body: "Point Cursor or Windsurf custom models to http://127.0.0.1:4000/v1 with router/coding.",
+      },
+      {
+        num: "03",
+        title: "Protected by Local Budget & Secret Guard",
+        body: "All tool calls share your $15/mo hard cap and outbound secret redaction.",
+      },
+    ],
+  },
+  {
+    id: "hermes",
+    label: "Hermes Agent",
+    subtitle: "Worktrees + task attribution",
+    icon: Bot,
+    flowSource: "Hermes CLI",
+    flowRoute: "worktree + cap",
+    badgeLabel: "Hermes CLI",
+    copyLabel: "Hermes commands",
+    snippet: HERMES_SNIPPET,
+    steps: [
+      {
+        num: "01",
+        title: "Export Local Gateway Env",
+        body: "Hermes only ever sees GATEWAY_API_KEY—your OpenRouter key stays in .env.",
+      },
+      {
+        num: "02",
+        title: "Launch Inside a Worktree (Recommended)",
+        body: "Create a branch in Chat → Worktrees, cd .worktrees/<task>, then run Hermes.",
+      },
+      {
+        num: "03",
+        title: "Review & Merge via pytest",
+        body: "Inspect diff and run Test & Merge from Chat → Worktrees.",
+      },
+    ],
+  },
+  {
+    id: "sdk",
+    label: "cURL / OpenAI SDK",
+    subtitle: "Python, JS & direct HTTP",
+    icon: Code2,
+    flowSource: "SDK / cURL",
+    flowRoute: "router/auto",
+    badgeLabel: "cURL / SDK",
+    copyLabel: "cURL snippet",
+    snippet: SDK_SNIPPET,
+    steps: [
+      {
+        num: "01",
+        title: "Use Any OpenAI-Compatible Client",
+        body: "Works with OpenAI Python/JS SDKs, Aider, OpenCode, or cURL.",
+      },
+      {
+        num: "02",
+        title: "Pass Optional Attribution Headers",
+        body: "Add X-Orp-Session-Id, X-Orp-Task-Id, or X-Orp-Mode for per-tool FinOps breakdowns.",
+      },
+      {
+        num: "03",
+        title: "Verify with Doctor",
+        body: "Run Environment Doctor in Doctor & Logs if you see connection or auth errors.",
+      },
+    ],
+  },
+];
+
 export function ConnectGuide() {
+  const [activeId, setActiveId] = useState<string>("cli");
+  const activeGuide = SETUP_GUIDES.find((g) => g.id === activeId) ?? SETUP_GUIDES[0];
+  const ActiveIcon = activeGuide.icon;
+
   return (
     <Card>
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -263,335 +507,79 @@ export function ConnectGuide() {
           </svg>
         </div>
 
-        <Tabs defaultValue="cli">
-          <TabsList className="flex-wrap h-auto">
-            <TabsTrigger value="cli">
-              <Terminal className="mr-1.5 h-3.5 w-3.5" />
-              CLI &amp; Daemon
-            </TabsTrigger>
-            <TabsTrigger value="roo">VS Code · Roo Code</TabsTrigger>
-            <TabsTrigger value="continue">VS Code · Continue</TabsTrigger>
-            <TabsTrigger value="claude">Claude Code</TabsTrigger>
-            <TabsTrigger value="opencode">OpenCode · Codex</TabsTrigger>
-            <TabsTrigger value="mcp">Cursor · Antigravity · MCP</TabsTrigger>
-            <TabsTrigger value="hermes">Hermes Agent</TabsTrigger>
-            <TabsTrigger value="sdk">cURL / OpenAI SDK</TabsTrigger>
-          </TabsList>
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+          <nav
+            aria-label="Client and CLI setup integrations"
+            className="space-y-1 rounded-xl border border-border/70 bg-muted/20 p-2 lg:col-span-4"
+          >
+            {SETUP_GUIDES.map((item) => {
+              const Icon = item.icon;
+              const isActive = item.id === activeGuide.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={() => setActiveId(item.id)}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors ${
+                    isActive
+                      ? "border border-primary/25 bg-primary/10 text-primary"
+                      : "border border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="min-w-0">
+                      <span className="block truncate text-xs font-medium">{item.label}</span>
+                      <span className="block truncate text-[10px] opacity-75">{item.subtitle}</span>
+                    </span>
+                  </span>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                </button>
+              );
+            })}
+          </nav>
 
-          <TabsContent value="cli" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <MiniFlowSvg source="orp-gateway setup" route="OS Daemon :4000" />
-              <StepRow
-                num="01"
-                title="Install Globally Without Cloning"
-                body="Install once via uv tool install — works from any project directory just like gh."
-              />
-              <StepRow
-                num="02"
-                title="Run orp-gateway setup (Background Daemon)"
-                body="Saves ~/.config/orp-gateway/.env (0600) and starts launchd / systemd / Task Scheduler so you can close your terminal."
-              />
-              <StepRow
-                num="03"
-                title="Optional: orp-cloud CLI for Remote Runs"
-                body="Dispatch tasks with orp-cloud run when your laptop is off and approve diffs via orp-cloud approve."
-              />
+          <div className="space-y-4 lg:col-span-8">
+            <div className="space-y-3 rounded-xl border border-border/70 bg-muted/20 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                  <ActiveIcon className="h-4 w-4 text-primary" />
+                  {activeGuide.label}
+                </div>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {activeGuide.subtitle}
+                </span>
+              </div>
+              <MiniFlowSvg source={activeGuide.flowSource} route={activeGuide.flowRoute} />
+              <div className="space-y-2.5 pt-1">
+                {activeGuide.steps.map((s) => (
+                  <StepRow key={s.num} num={s.num} title={s.title} body={s.body} />
+                ))}
+              </div>
             </div>
-            <div className="relative rounded-lg border border-border/70 bg-background/70 p-4">
+
+            <div className="relative rounded-xl border border-border/70 bg-background/70 p-4">
               <div className="mb-2 flex items-center justify-between">
                 <Badge variant="outline" className="font-mono text-[10px]">
-                  <Terminal className="mr-1 h-3 w-3" />
-                  Zero-Clone CLI &amp; Daemon
+                  <ActiveIcon className="mr-1 h-3 w-3" />
+                  {activeGuide.badgeLabel}
                 </Badge>
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => copyText(CLI_DAEMON_SNIPPET, "CLI & Daemon setup")}
+                  onClick={() => copyText(activeGuide.snippet, activeGuide.copyLabel)}
                 >
                   <Copy className="h-3.5 w-3.5" />
                   Copy
                 </Button>
               </div>
               <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
-                {CLI_DAEMON_SNIPPET}
+                {activeGuide.snippet}
               </pre>
             </div>
-          </TabsContent>
-
-          <TabsContent value="roo" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <MiniFlowSvg source="Roo Code" route="router/coding" />
-              <StepRow
-                num="01"
-                title="Open Roo Code / Cline API Settings"
-                body="Set API Provider to OpenAI Compatible."
-              />
-              <StepRow
-                num="02"
-                title="Enter Local Gateway URL & Key"
-                body="Use http://127.0.0.1:4000/v1 and your GATEWAY_API_KEY from .env."
-              />
-              <StepRow
-                num="03"
-                title="Assign Mode Profiles"
-                body="Map Architect → router/plan, Code → router/coding, Ask → router/fast."
-              />
-            </div>
-            <div className="relative rounded-lg border border-border/70 bg-background/70 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  <Code2 className="mr-1 h-3 w-3" />
-                  Roo Code Settings
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => copyText(ROO_SNIPPET, "Roo Code settings")}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy
-                </Button>
-              </div>
-              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
-                {ROO_SNIPPET}
-              </pre>
-            </div>
-          </TabsContent>
-
-          <TabsContent value="continue" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <MiniFlowSvg source="Continue FIM" route="autocomplete" />
-              <StepRow
-                num="01"
-                title="Open Continue Config"
-                body="Edit ~/.continue/config.yaml in VS Code."
-              />
-              <StepRow
-                num="02"
-                title="Point Tab Autocomplete to router/autocomplete"
-                body="Keeps inline FIM completions fast and separated from multi-file coding."
-              />
-              <StepRow
-                num="03"
-                title="Save & Reload Window"
-                body="Requests appear automatically in FinOps Spend."
-              />
-            </div>
-            <div className="relative rounded-lg border border-border/70 bg-background/70 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  ~/.continue/config.yaml
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => copyText(CONTINUE_SNIPPET, "Continue config")}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy
-                </Button>
-              </div>
-              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
-                {CONTINUE_SNIPPET}
-              </pre>
-            </div>
-          </TabsContent>
-
-          <TabsContent value="claude" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <MiniFlowSvg source="Claude Code" route="/v1/messages" />
-              <StepRow
-                num="01"
-                title="Set ANTHROPIC_BASE_URL & Auth Token"
-                body="ORP Gateway natively translates Anthropic /v1/messages (streaming & tool_use)."
-              />
-              <StepRow
-                num="02"
-                title="Run Claude Code Against Any Profile"
-                body="Use router/coding, router/plan, or router/auto with full Loop Guard & Budget Cap."
-              />
-              <StepRow
-                num="03"
-                title="Outbound Secret Firewall Active"
-                body="Accidental sk-/ghp_/AKIA tokens are automatically redacted before leaving localhost."
-              />
-            </div>
-            <div className="relative rounded-lg border border-border/70 bg-background/70 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  Claude Code CLI
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => copyText(CLAUDE_CODE_SNIPPET, "Claude Code env")}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy
-                </Button>
-              </div>
-              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
-                {CLAUDE_CODE_SNIPPET}
-              </pre>
-            </div>
-          </TabsContent>
-
-          <TabsContent value="opencode" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <MiniFlowSvg source="OpenCode / Codex" route="/v1/responses" />
-              <StepRow
-                num="01"
-                title="Add opencode.json Provider"
-                body="Point OpenCode's @ai-sdk/openai-compatible provider to http://127.0.0.1:4000/v1."
-              />
-              <StepRow
-                num="02"
-                title="Supports /v1/chat/completions & /v1/responses"
-                body="Codex CLI and modern OpenAI SDKs work natively with streaming, tool calls, and budget caps."
-              />
-              <StepRow
-                num="03"
-                title="Optional Local MCP Tools"
-                body="Attach `uv run orp-gateway mcp` so OpenCode can check remaining budget or create worktrees."
-              />
-            </div>
-            <div className="relative rounded-lg border border-border/70 bg-background/70 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  opencode.json / Codex CLI
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => copyText(OPENCODE_SNIPPET, "OpenCode config")}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy
-                </Button>
-              </div>
-              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
-                {OPENCODE_SNIPPET}
-              </pre>
-            </div>
-          </TabsContent>
-
-          <TabsContent value="mcp" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <MiniFlowSvg source="Cursor / Antigravity" route="orp-gateway mcp" />
-              <StepRow
-                num="01"
-                title="Register Stdio MCP Server"
-                body="Add orp-gateway mcp to mcp_config.json to expose live budget, Master Brain Top-5, and worktree tools."
-              />
-              <StepRow
-                num="02"
-                title="Optional: Custom OpenAI Base URL"
-                body="Point Cursor or Windsurf custom models to http://127.0.0.1:4000/v1 with router/coding."
-              />
-              <StepRow
-                num="03"
-                title="Protected by Local Budget & Secret Guard"
-                body="All tool calls share your $15/mo hard cap and outbound secret redaction."
-              />
-            </div>
-            <div className="relative rounded-lg border border-border/70 bg-background/70 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  mcp_config.json / Base URL
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => copyText(MCP_IDE_SNIPPET, "MCP & Cursor config")}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy
-                </Button>
-              </div>
-              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
-                {MCP_IDE_SNIPPET}
-              </pre>
-            </div>
-          </TabsContent>
-
-          <TabsContent value="hermes" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <MiniFlowSvg source="Hermes CLI" route="worktree + cap" />
-              <StepRow
-                num="01"
-                title="Export Local Gateway Env"
-                body="Hermes only ever sees GATEWAY_API_KEY—your OpenRouter key stays in .env."
-              />
-              <StepRow
-                num="02"
-                title="Launch Inside a Worktree (Recommended)"
-                body="Create a branch in Chat → Worktrees, cd .worktrees/<task>, then run Hermes."
-              />
-              <StepRow
-                num="03"
-                title="Review & Merge via pytest"
-                body="Inspect diff and run Test & Merge from Chat → Worktrees."
-              />
-            </div>
-            <div className="relative rounded-lg border border-border/70 bg-background/70 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  Hermes CLI
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => copyText(HERMES_SNIPPET, "Hermes commands")}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy
-                </Button>
-              </div>
-              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
-                {HERMES_SNIPPET}
-              </pre>
-            </div>
-          </TabsContent>
-
-          <TabsContent value="sdk" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <MiniFlowSvg source="SDK / cURL" route="router/auto" />
-              <StepRow
-                num="01"
-                title="Use Any OpenAI-Compatible Client"
-                body="Works with OpenAI Python/JS SDKs, Aider, OpenCode, or cURL."
-              />
-              <StepRow
-                num="02"
-                title="Pass Optional Attribution Headers"
-                body="Add X-Orp-Session-Id, X-Orp-Task-Id, or X-Orp-Mode for per-tool FinOps breakdowns."
-              />
-              <StepRow
-                num="03"
-                title="Verify with Doctor"
-                body="Run Environment Doctor below if you see connection or auth errors."
-              />
-            </div>
-            <div className="relative rounded-lg border border-border/70 bg-background/70 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  cURL / SDK
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => copyText(SDK_SNIPPET, "cURL snippet")}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy
-                </Button>
-              </div>
-              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-muted-foreground">
-                {SDK_SNIPPET}
-              </pre>
-            </div>
-          </TabsContent>
-        </Tabs>
+          </div>
+        </div>
       </CardContent>
     </Card>
   );
