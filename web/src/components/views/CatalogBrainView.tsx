@@ -4,9 +4,12 @@ import {
   Copy,
   Eye,
   Image as ImageIcon,
+  LayoutGrid,
+  List,
   MessageSquare,
   RefreshCw,
   Scale,
+  Search,
   Sparkles,
   Video,
   Volume2,
@@ -20,6 +23,7 @@ import { ModelDetailPage } from "@/components/views/ModelDetailPage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DottedMeter } from "@/components/ui/dotted-meter";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
@@ -79,8 +83,11 @@ export function CatalogBrainView({ apiKey, onUpdated, onUseInChat }: CatalogBrai
   } = useGateway();
   const [category, setCategory] = useState("code");
   const [search, setSearch] = useState("");
+  const [catalogViewMode, setCatalogViewMode] = useState<"grid" | "table">("grid");
+  const [catalogQuickFilter, setCatalogQuickFilter] = useState<"all" | "free" | "long">("all");
+  const [catalogSort, setCatalogSort] = useState<"score" | "cost" | "context">("score");
   const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(24);
   const [busy, setBusy] = useState(false);
   const [focusedChartModelId, setFocusedChartModelId] = useState<string | null>(null);
   const [hoveredChartModelId, setHoveredChartModelId] = useState<string | null>(null);
@@ -200,9 +207,23 @@ export function CatalogBrainView({ apiKey, onUpdated, onUseInChat }: CatalogBrai
 
   const catBlock = data?.categories?.[category] ?? { available_count: 0, top: [], catalog: [] };
   const query = search.trim().toLowerCase();
-  const filteredCatalog = catBlock.catalog.filter(
-    (m) => !query || m.id.toLowerCase().includes(query) || m.name.toLowerCase().includes(query),
-  );
+  const filteredCatalog = useMemo(() => {
+    const base = catBlock.catalog.filter((m) => {
+      if (query && !m.id.toLowerCase().includes(query) && !m.name.toLowerCase().includes(query)) {
+        return false;
+      }
+      if (catalogQuickFilter === "free" && m.prompt_usd_1m > 0) return false;
+      if (catalogQuickFilter === "long" && m.context_length < 128_000) return false;
+      return true;
+    });
+    if (catalogSort === "cost") {
+      return [...base].sort((a, b) => a.prompt_usd_1m - b.prompt_usd_1m || b.master_score - a.master_score);
+    }
+    if (catalogSort === "context") {
+      return [...base].sort((a, b) => b.context_length - a.context_length || b.master_score - a.master_score);
+    }
+    return base;
+  }, [catBlock.catalog, query, catalogQuickFilter, catalogSort]);
   const pagedCatalog = filteredCatalog.slice(page * pageSize, (page + 1) * pageSize);
 
   const usdInrRate = data?.usd_inr_rate ?? 84.5;
@@ -287,27 +308,6 @@ export function CatalogBrainView({ apiKey, onUpdated, onUseInChat }: CatalogBrai
               </a>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {brainSubTab === "catalog" && (
-                <Select
-                  value={category}
-                  onValueChange={(v) => {
-                    setCategory(v);
-                    setFocusedChartModelId(null);
-                    setPage(0);
-                  }}
-                >
-                  <SelectTrigger className="h-8 w-full text-xs sm:w-52" aria-label="Model category">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Object.entries(CATEGORY_LABELS).map(([k, label]) => (
-                      <SelectItem key={k} value={k}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
               <Select value={currency} onValueChange={(v) => setCurrency(v as CurrencyCode)}>
                 <SelectTrigger className="h-8 w-24 text-xs" aria-label="Currency">
                   <SelectValue />
@@ -317,17 +317,6 @@ export function CatalogBrainView({ apiKey, onUpdated, onUseInChat }: CatalogBrai
                   <SelectItem value="INR">₹ INR</SelectItem>
                 </SelectContent>
               </Select>
-              {brainSubTab === "catalog" && (
-                <Input
-                  value={search}
-                  onChange={(e) => {
-                    setSearch(e.target.value);
-                    setPage(0);
-                  }}
-                  placeholder="Filter models..."
-                  className="h-8 w-full text-xs sm:w-44"
-                />
-              )}
             </div>
           </div>
 
@@ -540,87 +529,335 @@ export function CatalogBrainView({ apiKey, onUpdated, onUseInChat }: CatalogBrai
       )}
 
       {brainSubTab === "catalog" && (
-        <Card>
-          <CardHeader>
-            <CardTitle>All Models ({filteredCatalog.length})</CardTitle>
-            <CardDescription>
-              Live models in {CATEGORY_LABELS[category]} sorted by weighted rank score.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {filteredCatalog.length === 0 ? (
-              <div className="rounded-md border border-border bg-muted/40 p-4 text-xs text-muted-foreground">
+        <div className="space-y-4">
+          {/* Category Bento Strip (matching Top Picks) */}
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+            {Object.entries(CATEGORY_LABELS).map(([catKey, label]) => {
+              const block = data?.categories?.[catKey];
+              const isActive = category === catKey;
+              const meta = CATEGORY_META[catKey] ?? { icon: Sparkles, color: "text-primary" };
+              const CatIcon = meta.icon;
+              return (
+                <button
+                  key={catKey}
+                  type="button"
+                  onClick={() => {
+                    setCategory(catKey);
+                    setPage(0);
+                  }}
+                  className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition ${
+                    isActive
+                      ? "border-primary/70 bg-primary/10 shadow-[0_0_0_1px_color-mix(in_oklch,var(--primary)_35%,transparent)]"
+                      : "border-border/70 bg-card/70 hover:border-border hover:bg-card"
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <CatIcon className={`h-3.5 w-3.5 shrink-0 ${meta.color}`} />
+                    <span className="truncate text-xs font-medium">{label}</span>
+                  </div>
+                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                    {block?.available_count ?? 0}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Filter, Sort & View Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/70 bg-card/60 px-3.5 py-2.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(0);
+                  }}
+                  placeholder={`Search ${filteredCatalog.length} models...`}
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
+              <div className="inline-flex rounded-lg border border-border/70 bg-muted/40 p-0.5 text-[11px]">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "free", label: "Free ($0)" },
+                    { id: "long", label: "128k+ Ctx" },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => {
+                      setCatalogQuickFilter(f.id);
+                      setPage(0);
+                    }}
+                    className={`rounded-md px-2.5 py-1 font-medium transition ${
+                      catalogQuickFilter === f.id
+                        ? "bg-card text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Select
+                value={catalogSort}
+                onValueChange={(v) => {
+                  setCatalogSort(v as "score" | "cost" | "context");
+                  setPage(0);
+                }}
+              >
+                <SelectTrigger className="h-8 w-36 text-xs" aria-label="Sort models">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="score">Rank Score</SelectItem>
+                  <SelectItem value="cost">Lowest Cost</SelectItem>
+                  <SelectItem value="context">Largest Context</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <div className="inline-flex rounded-lg border border-border/70 bg-muted/40 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCatalogViewMode("grid")}
+                  aria-label="Grid view"
+                  title="Card Grid View"
+                  className={`rounded-md p-1.5 transition ${
+                    catalogViewMode === "grid"
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCatalogViewMode("table")}
+                  aria-label="Table view"
+                  title="Table View"
+                  className={`rounded-md p-1.5 transition ${
+                    catalogViewMode === "table"
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <List className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {filteredCatalog.length === 0 ? (
+            <Card>
+              <CardContent className="py-10 text-center text-xs text-muted-foreground">
                 {data?.total_models === 0
                   ? "Click Sync Catalog above to fetch live OpenRouter models."
-                  : "No models match your current category or search filter."}
+                  : "No models match your current category or filter criteria."}
+              </CardContent>
+            </Card>
+          ) : catalogViewMode === "grid" ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {pagedCatalog.map((m) => {
+                  const isFree = m.prompt_usd_1m === 0 && m.completion_usd_1m === 0;
+                  const inCompare = compareIds.includes(m.id);
+                  return (
+                    <div
+                      key={m.id}
+                      className="flex flex-col justify-between rounded-xl border border-border/80 bg-card/85 p-4 transition hover:border-primary/50 hover:bg-card"
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => openModelDetail(m.id)}
+                              className="truncate text-left text-sm font-semibold hover:text-primary hover:underline"
+                            >
+                              {m.name}
+                            </button>
+                            <div className="truncate font-mono text-[11px] text-muted-foreground">
+                              {m.id}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {isFree && (
+                              <Badge variant="success" className="font-mono text-[10px]">
+                                Free
+                              </Badge>
+                            )}
+                            <Badge variant="outline" className="font-mono text-[10px]">
+                              {m.level}
+                            </Badge>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-muted-foreground">Master Score</span>
+                            <span className="font-mono font-semibold text-primary tabular-nums">
+                              {m.master_score} pts
+                            </span>
+                          </div>
+                          <DottedMeter percent={Math.min(100, Math.max(5, m.master_score))} />
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 rounded-lg bg-muted/40 px-2.5 py-2 font-mono text-[11px]">
+                          <div>
+                            <div className="text-[10px] text-muted-foreground">Context</div>
+                            <div className="font-semibold tabular-nums">
+                              {Math.round(m.context_length / 1000)}k
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-muted-foreground">In / 1M</div>
+                            <div className="font-semibold tabular-nums">
+                              {fmtPrice(m.prompt_usd_1m, m.prompt_inr_1m)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-muted-foreground">Out / 1M</div>
+                            <div className="font-semibold tabular-nums">
+                              {fmtPrice(m.completion_usd_1m, m.completion_inr_1m)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-border/60 pt-2.5">
+                        <div className="flex items-center gap-1.5">
+                          {onUseInChat && (
+                            <Button variant="outline" size="sm" onClick={() => onUseInChat(m.id)}>
+                              Use in Chat
+                            </Button>
+                          )}
+                          <Button
+                            variant={inCompare ? "secondary" : "ghost"}
+                            size="sm"
+                            onClick={() => toggleCompare(m.id)}
+                          >
+                            {inCompare ? "In Compare" : "+ Compare"}
+                          </Button>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Copy ${m.id}`}
+                            onClick={() => {
+                              navigator.clipboard.writeText(m.id);
+                              toast.success(`Copied ${m.id}`);
+                            }}
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Inspect ${m.id}`}
+                            onClick={() => openModelDetail(m.id)}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            ) : (
-              <>
+              <PaginationBar
+                page={page}
+                pageSize={pageSize}
+                total={filteredCatalog.length}
+                onPageChange={setPage}
+                onPageSizeChange={(sz) => {
+                  setPageSize(sz);
+                  setPage(0);
+                }}
+                pageSizeOptions={[24, 48, 96]}
+              />
+            </div>
+          ) : (
+            <Card>
+              <CardHeader>
+                <CardTitle>All Models ({filteredCatalog.length})</CardTitle>
+                <CardDescription>
+                  Live models in {CATEGORY_LABELS[category]} sorted by {catalogSort}.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
                 <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>
-                    <span className="inline-flex items-center gap-1">
-                      Model &amp; Slug
-                      <InfoTip
-                        label="Model slug info"
-                        text="Copy any slug (provider/model) to paste into Chat Override Slug or Profiles Smoke Test."
-                      />
-                    </span>
-                  </TableHead>
-                  <TableHead>Level</TableHead>
-                  <TableHead>Context</TableHead>
-                  <TableHead>In / Out per 1M ({currency})</TableHead>
-                  <TableHead>Score</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {pagedCatalog.map((m) => (
-                  <TableRow key={m.id}>
-                    <TableCell className="text-xs">
-                      <button
-                        type="button"
-                        onClick={() => openModelDetail(m.id)}
-                        className="text-left font-medium hover:text-emerald-600 hover:underline dark:hover:text-emerald-400"
-                      >
-                        {m.name}
-                      </button>
-                      <div className="font-mono text-[11px] text-muted-foreground">{m.id}</div>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline" className="font-mono">
-                        {m.level}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {Math.round(m.context_length / 1000)}k
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {fmtPrice(m.prompt_usd_1m, m.prompt_inr_1m)} /{" "}
-                      {fmtPrice(m.completion_usd_1m, m.completion_inr_1m)}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">{m.master_score}</TableCell>
-                    <TableCell className="text-right">{renderModelActions(m)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-            <PaginationBar
-              page={page}
-              pageSize={pageSize}
-              total={filteredCatalog.length}
-              onPageChange={setPage}
-              onPageSizeChange={(sz) => {
-                setPageSize(sz);
-                setPage(0);
-              }}
-              pageSizeOptions={[25, 50, 100]}
-            />
-              </>
-            )}
-          </CardContent>
-        </Card>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>
+                        <span className="inline-flex items-center gap-1">
+                          Model &amp; Slug
+                          <InfoTip
+                            label="Model slug info"
+                            text="Copy any slug (provider/model) to paste into Chat Override Slug or Profiles Smoke Test."
+                          />
+                        </span>
+                      </TableHead>
+                      <TableHead>Level</TableHead>
+                      <TableHead>Context</TableHead>
+                      <TableHead>In / Out per 1M ({currency})</TableHead>
+                      <TableHead>Score</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pagedCatalog.map((m) => (
+                      <TableRow key={m.id}>
+                        <TableCell className="text-xs">
+                          <button
+                            type="button"
+                            onClick={() => openModelDetail(m.id)}
+                            className="text-left font-medium hover:text-primary hover:underline"
+                          >
+                            {m.name}
+                          </button>
+                          <div className="font-mono text-[11px] text-muted-foreground">{m.id}</div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="font-mono">
+                            {m.level}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          {Math.round(m.context_length / 1000)}k
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          {fmtPrice(m.prompt_usd_1m, m.prompt_inr_1m)} /{" "}
+                          {fmtPrice(m.completion_usd_1m, m.completion_inr_1m)}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{m.master_score}</TableCell>
+                        <TableCell className="text-right">{renderModelActions(m)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+                <PaginationBar
+                  page={page}
+                  pageSize={pageSize}
+                  total={filteredCatalog.length}
+                  onPageChange={setPage}
+                  onPageSizeChange={(sz) => {
+                    setPageSize(sz);
+                    setPage(0);
+                  }}
+                  pageSizeOptions={[24, 48, 96]}
+                />
+              </CardContent>
+            </Card>
+          )}
+        </div>
       )}
 
       {brainSubTab === "compare" && (
