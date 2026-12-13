@@ -246,7 +246,7 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
           // ignore local-session fallback failure
         }
       }
-      if (!k && sessionStorage.getItem("orp_manual_disconnect") !== "1") {
+      if (!k) {
         setConnected(false);
         return;
       }
@@ -274,7 +274,7 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
         setSavedChats(ch.chats || []);
         setConnected(true);
       } catch (err) {
-        if (!overrideKey) {
+        if (!overrideKey && localStorage.getItem("orp_manual_disconnect") !== "1") {
           try {
             const localRes = await fetch("/api/local-session");
             if (localRes.ok) {
@@ -333,6 +333,7 @@ export function GatewayProvider({ children }: { children: ReactNode }) {
 
   const disconnect = useCallback(() => {
     localStorage.setItem("orp_manual_disconnect", "1");
+    sessionStorage.removeItem("orp_manual_disconnect");
     setStoredKey("");
     setApiKey("");
     setKeyInput("");
