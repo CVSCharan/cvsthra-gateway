@@ -115,7 +115,10 @@ def test_mcp_budget_and_top_models_tools(tmp_path: Path) -> None:
             "jsonrpc": "2.0",
             "id": 5,
             "method": "tools/call",
-            "params": {"name": "orp_recommend_model", "arguments": {"task": "code", "budget": "auto"}},
+            "params": {
+                "name": "orp_recommend_model",
+                "arguments": {"task": "code", "budget": "auto"},
+            },
         },
         settings=settings,
         repo_root=tmp_path,

@@ -61,8 +61,8 @@ _TOOLS: list[dict[str, Any]] = [
     {
         "name": "orp_recommend_model",
         "description": (
-            "Recommend the best primary + fallback models for a task ('code', 'chat', 'reasoning', "
-            "'free') based on Master Brain scores, live cooldown health, and remaining monthly budget."
+            "Recommend the best primary + fallback models for a task ('code', 'chat', "
+            "'reasoning', 'free') based on Master Brain scores, cooldown health, and budget."
         ),
         "inputSchema": {
             "type": "object",
@@ -164,16 +164,20 @@ def _call_tool(
         spent = float(summary.get("spent_usd", 0.0))
         cap = float(summary.get("hard_cap_usd", settings.monthly_cap_usd))
         remaining = max(0.0, cap - spent)
-        category = "free" if (budget == "free" or task == "free" or (budget == "auto" and remaining <= 0.25)) else (
-            "code" if task in {"code", "reasoning"} else "chat"
-        )
+        if budget == "free" or task == "free" or (budget == "auto" and remaining <= 0.25):
+            category = "free"
+        elif task in {"code", "reasoning"}:
+            category = "code"
+        else:
+            category = "chat"
         snap = master_brain.get_master_brain_snapshot(settings)
         candidates = ((snap.get("categories") or {}).get(category) or {}).get("top") or []
         candidate_ids = [str(m.get("id")) for m in candidates if m.get("id")]
         from src.gateway import model_cooldown
 
         healthy = model_cooldown.prioritize_healthy(candidate_ids) if candidate_ids else []
-        primary = healthy[0] if healthy else ("openrouter/free" if category == "free" else "openrouter/auto")
+        fallback_default = "openrouter/free" if category == "free" else "openrouter/auto"
+        primary = healthy[0] if healthy else fallback_default
         return json.dumps(
             {
                 "task": task,

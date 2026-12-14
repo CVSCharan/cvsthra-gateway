@@ -1,6 +1,6 @@
 # Implementation Roadmap & Progress Tracker
 
-> **Status:** `ACTIVE / v0.3.0 RELEASED ON main (1-WEEK LIVE TEST PENDING)`  
+> **Status:** `ACTIVE / v0.6.1 RELEASED ON main (Unreleased: 1-command IDE auto-connect, #profiles redesign, orp_recommend_model MCP tool)`  
 > **Rule:** Update checklists and the decision log as each milestone or operational change lands.
 
 ---
