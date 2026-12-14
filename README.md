@@ -67,7 +67,7 @@ uv run orp-gateway serve
 | `orp-gateway doctor` | Checks Python `>=3.11`, `.env`, port `4000`, and writable dirs (`--network` tests OpenRouter; `--bundle` exports sanitized JSON diagnostics). |
 | `orp-gateway spend` | Summarizes SQLite monthly spend, cached-token savings, and role/model breakdowns (`--live` syncs OpenRouter). |
 | `orp-gateway budget` | Views or adjusts monthly soft/hard USD budget caps (`--soft`, `--cap`) in `.env` and SQLite. |
-| `orp-gateway mcp` | Runs the stdio MCP server exposing budget, Master Brain Top-5, and `.worktrees/` tools. |
+| `orp-gateway mcp` | Runs the stdio MCP server exposing budget, Master Brain Top-5, `orp_recommend_model`, and `.worktrees/` tools. |
 | `orp-gateway brain` | Runs Master Brain categorized catalog & Top-5 rankings (`--refresh`, `--category`). |
 | `orp-gateway sync-models` | Checks `GET /api/v1/models` for new releases, price drops, and deprecations (`--apply` for `:free`). |
 | `orp-gateway smoke-test` | Runs 4-case validation (`tool_call`, `diff_edit`, `json_mode`, `reasoning`) before promoting models. |

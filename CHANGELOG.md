@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Budget & Cooldown-Aware MCP Recommendation (`src/mcp_server.py`, `tests/test_mcp_server.py`):** Added `orp_recommend_model(task, budget)` combining remaining monthly SQLite budget, Master Brain rankings, and live `model_cooldown` health (`104` pytest passed).
 - **1-Command IDE Auto-Config & `--version` (`src/cli.py`, `tests/test_cli_connect.py`):** Added `orp-gateway connect <opencode|claude|cursor|continue> [--port 4000] [--dry-run]` with automatic `.bak` backups before merging existing configs, plus `-V` / `--version`.
 
 ### Fixed & Changed
