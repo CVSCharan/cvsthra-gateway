@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Loader2, Pencil, RefreshCw, Sparkles } from "lucide-react";
+import { ArrowRight, LayoutGrid, List, Loader2, Pencil, RefreshCw, Search, ShieldCheck, Sparkles, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { useGateway } from "@/lib/useGateway";
 import { Badge } from "@/components/ui/badge";
@@ -62,8 +62,25 @@ export function ProfilesView({
   const [editMaxTokens, setEditMaxTokens] = useState("4096");
   const [editCaching, setEditCaching] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [routeSearch, setRouteSearch] = useState("");
+  const [routeViewMode, setRouteViewMode] = useState<"grid" | "table">("grid");
   const smokeRuns = events?.smoke_runs ?? [];
   const pagedSmoke = smokeRuns.slice(smokePage * 10, (smokePage + 1) * 10);
+  const profileEntries = Object.entries(profiles);
+  const filteredProfiles = profileEntries.filter(([name, cfg]) => {
+    const q = routeSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      name.toLowerCase().includes(q) ||
+      cfg.model.toLowerCase().includes(q) ||
+      (cfg.fallbacks || []).some((f) => f.toLowerCase().includes(q)) ||
+      (PROFILE_USAGE_HINT[name] || "").toLowerCase().includes(q)
+    );
+  });
+  const cachedCount = profileEntries.filter(([, cfg]) => cfg.prompt_caching).length;
+  const fallbackCount = profileEntries.filter(
+    ([name, cfg]) => (cfg.fallbacks || []).length > 0 || name === "router/free",
+  ).length;
 
   function openEditProfile(role: string, cfg: ProfileEntry) {
     setEditRole(role);
@@ -201,56 +218,209 @@ export function ProfilesView({
         }
       />
       {profilesSubTab === "routes" && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Active Route Rules (Live Editable)</CardTitle>
-          <CardDescription>
-            Point VS Code, Claude Code, or Hermes to a profile instead of hardcoding one model — switch models live anytime.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Profile &amp; Where Used</TableHead>
-                <TableHead>Primary Model</TableHead>
-                <TableHead>Fallbacks</TableHead>
-                <TableHead>Max Tokens</TableHead>
-                <TableHead className="text-right">Edit</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {Object.entries(profiles).map(([name, cfg]) => (
-                <TableRow key={name}>
-                  <TableCell>
-                    <Badge variant="secondary" className="font-mono">
-                      {name}
-                    </Badge>
-                    <div className="mt-1 text-[11px] text-muted-foreground">
-                      {PROFILE_USAGE_HINT[name] || cfg.description || "Custom routing alias"}
+        <div className="space-y-4">
+          {/* Summary KPI Strip */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="rounded-xl border border-border/70 bg-card/75 px-4 py-3">
+              <div className="text-[11px] uppercase tracking-wider text-muted-foreground">
+                Active Route Aliases
+              </div>
+              <div className="mt-1 font-mono text-xl font-bold tabular-nums">
+                {profileEntries.length}
+              </div>
+            </div>
+            <div className="rounded-xl border border-border/70 bg-card/75 px-4 py-3">
+              <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
+                <ShieldCheck className="h-3.5 w-3.5 text-primary" /> Fallback Protected
+              </div>
+              <div className="mt-1 font-mono text-xl font-bold tabular-nums">
+                {fallbackCount} / {profileEntries.length}
+              </div>
+            </div>
+            <div className="rounded-xl border border-border/70 bg-card/75 px-4 py-3">
+              <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
+                <Zap className="h-3.5 w-3.5 text-primary" /> Prompt Caching
+              </div>
+              <div className="mt-1 font-mono text-xl font-bold tabular-nums">
+                {cachedCount} / {profileEntries.length}
+              </div>
+            </div>
+          </div>
+
+          {/* Filter & View Switcher Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/70 bg-card/60 px-3.5 py-2.5">
+            <div className="relative w-full sm:w-72">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={routeSearch}
+                onChange={(e) => setRouteSearch(e.target.value)}
+                placeholder="Search route alias or model..."
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+            <div className="inline-flex rounded-lg border border-border/70 bg-muted/40 p-0.5">
+              <button
+                type="button"
+                onClick={() => setRouteViewMode("grid")}
+                aria-label="Route card view"
+                title="Card Grid View"
+                className={`rounded-md p-1.5 transition ${
+                  routeViewMode === "grid"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setRouteViewMode("table")}
+                aria-label="Route table view"
+                title="Table View"
+                className={`rounded-md p-1.5 transition ${
+                  routeViewMode === "table"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {routeViewMode === "grid" ? (
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+              {filteredProfiles.map(([name, cfg]) => {
+                const fbs = cfg.fallbacks || [];
+                return (
+                  <div
+                    key={name}
+                    className="flex flex-col justify-between rounded-xl border border-border/80 bg-card/85 p-4 transition hover:border-primary/50 hover:bg-card"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="secondary" className="font-mono text-xs">
+                              {name}
+                            </Badge>
+                            {cfg.prompt_caching && (
+                              <Badge variant="success" className="font-mono text-[10px]">
+                                Prompt Cache
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {PROFILE_USAGE_HINT[name] || cfg.description || "Custom routing alias"}
+                          </p>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Edit ${name}`}
+                          onClick={() => openEditProfile(name, cfg)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit
+                        </Button>
+                      </div>
+
+                      <div className="space-y-2 rounded-lg border border-border/60 bg-muted/30 p-3">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-mono uppercase tracking-wider text-muted-foreground">
+                            Primary
+                          </span>
+                          <span className="truncate rounded-md border border-primary/35 bg-primary/10 px-2 py-0.5 font-mono text-xs font-medium text-foreground">
+                            {cfg.model}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="inline-flex items-center gap-1 font-mono uppercase tracking-wider text-muted-foreground">
+                            <ArrowRight className="h-3 w-3 text-primary" /> Fallbacks
+                          </span>
+                          {fbs.length > 0 ? (
+                            fbs.map((fb) => (
+                              <span
+                                key={fb}
+                                className="rounded border border-border/80 bg-background/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                              >
+                                {fb}
+                              </span>
+                            ))
+                          ) : name === "router/free" ? (
+                            <span className="font-mono text-[11px] text-primary">
+                              Auto-populated from Master Brain :free pool
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              None configured
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">{cfg.model}</TableCell>
-                  <TableCell className="font-mono text-xs text-muted-foreground">
-                    {(cfg.fallbacks || []).join(", ") || "—"}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">{cfg.max_tokens}</TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label={`Edit ${name}`}
-                      onClick={() => openEditProfile(name, cfg)}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+
+                    <div className="mt-3 flex items-center justify-between border-t border-border/60 pt-2.5 font-mono text-[11px] text-muted-foreground">
+                      <span>Max Tokens: {cfg.max_tokens.toLocaleString()}</span>
+                      <span>Alias: {name}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <Card>
+              <CardHeader>
+                <CardTitle>Active Route Rules ({filteredProfiles.length})</CardTitle>
+                <CardDescription>
+                  Point VS Code, Claude Code, or Hermes to a profile instead of hardcoding one model — switch models live anytime.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Profile &amp; Where Used</TableHead>
+                      <TableHead>Primary Model</TableHead>
+                      <TableHead>Fallbacks</TableHead>
+                      <TableHead>Max Tokens</TableHead>
+                      <TableHead className="text-right">Edit</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredProfiles.map(([name, cfg]) => (
+                      <TableRow key={name}>
+                        <TableCell>
+                          <Badge variant="secondary" className="font-mono">
+                            {name}
+                          </Badge>
+                          <div className="mt-1 text-[11px] text-muted-foreground">
+                            {PROFILE_USAGE_HINT[name] || cfg.description || "Custom routing alias"}
+                          </div>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{cfg.model}</TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {(cfg.fallbacks || []).join(", ") || "—"}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{cfg.max_tokens}</TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Edit ${name}`}
+                            onClick={() => openEditProfile(name, cfg)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+        </div>
       )}
 
       {profilesSubTab === "testing" && (
