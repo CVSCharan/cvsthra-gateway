@@ -1,15 +1,31 @@
 # ORP Gateway
 
-**ORP (OpenRouter Platform) Gateway** is a self-hosted, cross-platform OpenAI-compatible local AI gateway (`http://127.0.0.1:4000/v1`) with an **embedded local Web UI** (`http://127.0.0.1:4000/`). It gives you a Cursor-style workflow in VS Code (**Roo Code** + **Continue**) and a browser cockpit backed by **OpenRouter**, with strict budget protection and zero cloud hosting.
+**Your local control layer for AI development.**
+
+**ORP Gateway** sits between your AI coding tools and model providers. It routes requests across models, tracks usage and costs locally, and applies configurable guardrails—all through a loopback gateway (`127.0.0.1:4000`) and an integrated developer workspace.
+
+> **Part of Open Router Platform (ORP):**
+> - **`orp-gateway` (Local Edition · this repo):** Local model routing, model intelligence, developer integrations, and SQLite FinOps.
+> - **[`orp-cloud`](https://github.com/CVSCharan/orp-cloud) (Cloud Edition):** Multi-tenant BYOK control plane, centralized usage governance, remote MCP, and sandbox-based job orchestration.
+>
+> *Independent open-source notice: ORP is an independent MIT-licensed project. It integrates with OpenRouter as an upstream model provider and is not affiliated with or endorsed by OpenRouter.*
 
 ---
 
-## What Happens When You Run It
+## Core Capabilities
 
-1. **Routes requests to the right model:** Exposes virtual profiles (`router/auto`, `router/coding`, `router/plan`, `router/reasoning`, `router/fast`, `router/free`) so planning/coding stays on vetted models while simple tasks use fast or `$0` models.
-2. **Protects your wallet before every call:** Tracks spend in an embedded SQLite ledger (`gateway.db`)—warning at `$10`, halting expensive escalations in the `$10–$15` buffer, and stopping paid routes at your `$15/month` hard cap.
-3. **Stops stuck agent loops:** Hashes repeated tool calls and edit diffs per session, escalating once to `router/reasoning` or halting cleanly after 3 repeats.
-4. **Serves your local cockpit:** Hosts a pre-built `shadcn/ui` Web UI on `http://127.0.0.1:4000/` with Multi-Chat, **`$0` Prompt Optimizer**, **First-Class Workspaces** (`No Workspace` default + multi-repo + `.worktrees/`), **Model Brain** (Top-5 rankings, `Eye` inspector, 2–4 model comparison), **3-Sub-Page FinOps Spend** (`Overview`, `Spend Ledger`, `Breakdowns`), and **Settings** (`⌘,`).
+1. **Intelligent Model Routing:** Virtual task profiles (`router/auto`, `router/coding`, `router/plan`, `router/reasoning`, `router/fast`, `router/free`) with configurable Primary → Fallback chains, prompt caching, and live provider cooldowns.
+2. **AI FinOps:** Local SQLite WAL ledger (`gateway.db`) with request-level token & cost accounting (`$ USD` / `₹ INR`), configurable soft/hard monthly budget thresholds, 14-day analytics, and CSV/JSON/Markdown exports.
+3. **Agent Guardrails:** Known-pattern outbound secret redaction (`sk-`, `ghp_`, `AKIA`, PEM blocks), hash-based repeated tool-call/diff loop detection, and per-profile token ceilings.
+4. **Developer Workspace:** Embedded `shadcn/ui` Web UI (`http://127.0.0.1:4000/`) with multi-chat, `$0` prompt optimization, isolated `.worktrees/<task>` workflows, `stdio` MCP server (`orp-gateway mcp`), and 1-command IDE auto-wiring (`orp-gateway connect`).
+5. **Model Intelligence:** Master Brain Top-5 rankings across 6 categories, live 30-minute endpoint telemetry, 2–4 model comparison, and UCB1 local outcome feedback (`orp-gateway rank`).
+
+---
+
+## Local vs. Upstream Boundary
+
+- **Local control plane, with requests routed to your configured AI providers.** Your gateway, `GATEWAY_API_KEY`, SQLite usage ledger, and `.worktrees/` remain on your machine.
+- When configured with OpenRouter (or a custom provider), sanitized prompts are sent to that external provider for inference.
 
 ---
 
@@ -18,9 +34,9 @@
 ### Prerequisites
 - [`git`](https://git-scm.com/)
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/) (Python 3.11+, pinned to `3.13` in `.python-version`)
-- An [OpenRouter API key](https://openrouter.ai/) (recommended: set a `$15/month` limit with auto-top-up **OFF**)
+- An [OpenRouter API key](https://openrouter.ai/) *(recommended: set a spending limit on your OpenRouter key with auto-top-up OFF as an upstream safeguard)*
 
-### Step 1 — Install (1-Command `uv tool` or Clone)
+### 1. Install
 ```bash
 # Option A: Zero-clone global install via uv
 uv tool install git+https://github.com/CVSCharan/orp-gateway.git
@@ -31,29 +47,18 @@ cd orp-gateway
 uv sync --locked
 ```
 
-### Step 2 — Initialize Config & Database (or 1-Command `setup`)
+### 2. Initialize & Start
 ```bash
-# 1-command gh-style setup (writes ~/.config/orp-gateway/.env & starts background daemon)
+# 1-command setup (writes ~/.config/orp-gateway/.env & starts background OS daemon)
 orp-gateway setup
 
-# Or inside a cloned repo:
+# Or run manually inside a cloned repo:
 uv run orp-gateway init
-```
-`init` / `setup` creates `.env` from `.env.example`, generates a random local `GATEWAY_API_KEY`, prompts for your `OPENROUTER_API_KEY` (you can also edit `.env` later), and initializes SQLite + log directories.
-
-### Step 3 — Verify Your Setup
-```bash
 uv run orp-gateway doctor --network
-```
-Confirms Python version, `.env` keys, port `4000` availability, writable directories, and live OpenRouter reachability.
-
-### Step 4 — Start the Gateway & Web UI
-```bash
 uv run orp-gateway serve
 ```
-- **Open the Web UI:** Visit `http://127.0.0.1:4000/` (auto-connects when `GATEWAY_API_KEY` is set in `.env`, or paste your key and click **Connect**).
-- **Connect Coding Agents:** Point **Roo Code**, **Continue**, **OpenCode** (`opencode.json`), **Codex CLI** (`/v1/responses`), **Claude Code** (`/v1/messages`), or **Hermes Agent** to `http://127.0.0.1:4000` using the same `GATEWAY_API_KEY` (see [ide/roo-code-setup.md](./ide/roo-code-setup.md) and [ide/opencode-setup.md](./ide/opencode-setup.md)).
-- **Optional Autostart:** Run `uv run orp-gateway service install` to start automatically on login (Windows Task Scheduler, macOS `launchd`, or Linux `systemd`).
+- **Web Cockpit:** Open `http://127.0.0.1:4000/` (auto-connects when `GATEWAY_API_KEY` is set in `.env`, or paste your key and click **Connect**).
+- **Connect IDEs in 1 Command:** `orp-gateway connect <opencode|claude|cursor|continue>` (creates automatic `.bak` backups before merging config).
 
 ---
 
@@ -85,20 +90,21 @@ uv run orp-gateway serve
 | Profile | Purpose |
 | :--- | :--- |
 | `router/autocomplete` | Fast inline tab-autocomplete (FIM) for Continue |
-| `router/fast` | Zero-risk utility tasks (summaries, commit messages, formatting, Q&A) |
+| `router/fast` | Low-cost utility tasks (summaries, commit messages, formatting, Q&A) |
 | `router/plan` | Architect / Planning mode (Roo Code Architect) |
 | `router/coding` | Multi-file code edits & tool calls (Roo Code Code mode) |
-| `router/reasoning` | Deep debugging & loop-escalation tier (strictly capped) |
+| `router/reasoning` | Deep debugging & loop-escalation tier |
 | `router/free` | Zero-cost sandbox (`openrouter/free`) |
 | `router/auto` | Zero-cost heuristic router delegating to `autocomplete`, `fast`, `plan`, or `coding` |
 
 ---
 
-## Security & Budget Guardrails
+## Security, Privacy & Budget Behavior
 
-- **Loopback only & secret firewall:** Binds strictly to `127.0.0.1:4000` (refuses `0.0.0.0`), requires `GATEWAY_API_KEY` auth on `/v1/*` and `/api/*`, and redacts accidental `sk-`/`ghp_`/`AKIA`/PEM secrets from outbound prompts (`REDACT_OUTBOUND_SECRETS=True`).
-- **Budget caps:** `$15/month` hard cap (`$10` soft alert / `$5` buffer halts `reasoning` & `plan` escalations) + per-profile `max_tokens` ceilings.
-- **No secrets in git:** `.env`, `logs/`, `data/`, and `*.db` are git-ignored and guarded by `gitleaks` in pre-commit and CI.
+- **Loopback binding:** Binds strictly to `127.0.0.1:4000` (refuses `0.0.0.0`) and requires `GATEWAY_API_KEY` on `/v1/*` and `/api/*`.
+- **Known-pattern secret redaction:** `src/secret_guard.py` scans outbound prompts for common credential patterns (`sk-`, `ghp_`, `AKIA`, PEM blocks) when `REDACT_OUTBOUND_SECRETS=True`. This is pattern-based outbound redaction, not universal DLP.
+- **Budget threshold behavior:** The gateway checks the SQLite spend ledger before each upstream request against your configured thresholds (e.g. `$10` soft alert / `$15` monthly cap in the default example config). Under high concurrency, multiple in-flight requests can pass the pre-request check simultaneously—always set an upstream spending limit on your OpenRouter key as a second safeguard.
+- **No secrets in git:** `.env`, `logs/`, `data/`, and `*.db` are git-ignored and checked by `gitleaks` in CI.
 
 ---
 
@@ -107,54 +113,49 @@ uv run orp-gateway serve
 ```text
 orp-gateway/
 ├── src/
-│   ├── gateway.py          # FastAPI proxy (/v1/chat/completions, /v1/messages, /v1/responses), /api/*, & Web UI
-│   ├── hermes_bridge.py    # Hermes Agent CLI detection & sanitized SSE subprocess bridge
-│   ├── routes_hermes.py    # APIRouter for /api/hermes/status and /api/hermes/run
-│   ├── routes_workspace.py # APIRouter for /api/workspaces*, /api/context/*, and /api/worktrees*
+│   ├── gateway.py           # FastAPI proxy (/v1/chat/completions, /v1/messages, /v1/responses), /api/*, & Web UI
+│   ├── hermes_bridge.py     # Hermes Agent CLI detection & sanitized SSE subprocess bridge
+│   ├── routes_hermes.py     # APIRouter for /api/hermes/status and /api/hermes/run
+│   ├── routes_workspace.py  # APIRouter for /api/workspaces*, /api/context/*, and /api/worktrees*
 │   ├── anthropic_adapter.py # Anthropic Messages API <-> OpenAI translator for Claude Code
 │   ├── responses_adapter.py # OpenAI Responses API (/v1/responses) translator for OpenCode & Codex CLI
-│   ├── secret_guard.py     # Outbound credential/secret-redaction firewall
-│   ├── cli.py              # Cross-platform orp-gateway CLI
-│   ├── config.py           # Settings, platformdirs paths, profiles.yaml loader
-│   ├── db.py               # Embedded SQLite (WAL) FinOps ledger, chats & telemetry store
-│   ├── alerts.py           # Live OpenRouter /api/v1/key sync, Telegram alerts & daily digest
-│   ├── bandit.py           # Pure-Python UCB1 outcome-feedback model ranker
-│   ├── router.py           # Zero-cost router/auto heuristic classifier
-│   ├── loop_guard.py       # Hash-based 3-repeat loop detector
-│   ├── master_brain.py     # Categorized catalog, USD/INR pricing & Top-5 Master Brain ranker
-│   ├── harness_opt.py      # KV-cache prefix stabilizer, stale tool compactor & failure cooldown
-│   ├── custom_providers.py # Custom OpenAI-compatible AI provider registry & key storage
-│   ├── mcp_registry.py     # Custom MCP servers registry, tool inspection & schema-token meter
-│   ├── mcp_server.py       # Zero-dependency stdio MCP server (budget, Master Brain, worktrees)
-│   ├── sync_models.py      # OpenRouter catalog diff & docs/model-updates.md generator
-│   ├── smoke_test.py       # 4-case model promotion gate
-│   ├── service.py          # Windows/macOS/Linux autostart generator
-│   ├── update.py           # Tagged-release updater with test rollback
-│   ├── worktrees.py        # ParaDev-style isolated git worktree orchestrator
-│   ├── context_tools.py    # Read-only @File, @Git Diff & @GitHub context helpers
-│   └── ui/dist/            # Compiled shadcn/ui + React static bundle served at /
-├── web/                    # Vite + React + TypeScript + Tailwind v4 + shadcn/ui source
-├── config/profiles.yaml    # Virtual model profiles & static param allow/deny lists
-├── ide/                    # Roo Code, Continue, lean MCP, .rooignore, AGENTS.template.md
-├── docs/                   # Context hub, architecture, progress tracker, troubleshooting
-├── tests/                  # Hermetic pytest suite (96 tests, external sockets blocked) + web Vitest suite (10 tests)
+│   ├── secret_guard.py      # Known-pattern outbound secret-redaction firewall
+│   ├── cli.py               # Cross-platform orp-gateway CLI
+│   ├── config.py            # Settings, platformdirs paths, profiles.yaml loader
+│   ├── db.py                # Embedded SQLite (WAL) FinOps ledger, chats & telemetry store
+│   ├── alerts.py            # Live OpenRouter /api/v1/key sync, Telegram alerts & daily digest
+│   ├── bandit.py            # Pure-Python UCB1 outcome-feedback model ranker
+│   ├── router.py            # Zero-cost router/auto heuristic classifier
+│   ├── loop_guard.py        # Hash-based 3-repeat loop detector
+│   ├── master_brain.py      # Categorized catalog, USD/INR pricing & Top-5 Master Brain ranker
+│   ├── harness_opt.py       # KV-cache prefix stabilizer, stale tool compactor & failure cooldown
+│   ├── custom_providers.py  # Custom OpenAI-compatible AI provider registry & key storage
+│   ├── mcp_registry.py      # Custom MCP servers registry, tool inspection & schema-token meter
+│   ├── mcp_server.py        # Zero-dependency stdio MCP server (budget, Master Brain, recommendations, worktrees)
+│   ├── sync_models.py       # OpenRouter catalog diff & docs/model-updates.md generator
+│   ├── smoke_test.py        # 4-case model promotion gate
+│   ├── service.py           # Windows/macOS/Linux autostart generator
+│   ├── update.py            # Tagged-release updater with test rollback
+│   ├── worktrees.py         # ParaDev-style isolated git worktree orchestrator
+│   ├── context_tools.py     # Read-only @File, @Git Diff & @GitHub context helpers
+│   └── ui/dist/             # Compiled shadcn/ui + React static bundle served at /
+├── web/                     # Vite + React + TypeScript + Tailwind v4 + shadcn/ui source
+├── config/profiles.yaml     # Virtual model profiles & static param allow/deny lists
+├── ide/                     # Roo Code, Continue, OpenCode, Hermes, .rooignore, AGENTS.template.md
+├── docs/                    # Context hub, architecture, progress tracker, troubleshooting
+├── tests/                   # Hermetic pytest suite (104 tests) + web Vitest suite (12 tests)
 ├── Dockerfile / compose.yaml # Optional container runtime (127.0.0.1:4000:4000 only)
-└── .github/                # 3-OS Python CI + web-build + gitleaks, templates, CODEOWNERS
+└── .github/                 # 3-OS Python CI + web-build + gitleaks, templates, CODEOWNERS
 ```
 
 ---
 
 ## Documentation & Governance
 
-- [docs/user-guide.md](./docs/user-guide.md) — **Start here:** visual end-to-end user guide (diagrams, Web UI, VS Code, guardrails, daily routine)
+- [docs/user-guide.md](./docs/user-guide.md) — End-to-end user guide (diagrams, Web UI, VS Code, guardrails, daily routine)
 - [docs/README.md](./docs/README.md) — Context-retrieval hub & status summary
 - [docs/architecture.md](./docs/architecture.md) — System architecture, routing policy, and SQLite data model
-- [docs/progress.md](./docs/progress.md) — Implementation milestones (M0–M17) & decision log
+- [docs/progress.md](./docs/progress.md) — Implementation milestones & decision log
 - [docs/troubleshooting.md](./docs/troubleshooting.md) — `orp-gateway doctor` & runtime troubleshooting guide
-- [ide/roo-code-setup.md](./ide/roo-code-setup.md) — VS Code (Roo Code + Continue + MCP) setup kit
-- [ide/opencode-setup.md](./ide/opencode-setup.md) — OpenCode (`opencode.json`) & Codex CLI (`/v1/responses`) setup
-- [ide/hermes-agent-setup.md](./ide/hermes-agent-setup.md) — Hermes Agent autonomous harness integration
-- [CHANGELOG.md](./CHANGELOG.md) — Release & change history
-- [CONTRIBUTING.md](./CONTRIBUTING.md) — Contributor workflow & CI requirements
-- [SECURITY.md](./SECURITY.md) — Security model & private vulnerability reporting
-- [LICENSE](./LICENSE) — MIT License
+- [ide/roo-code-setup.md](./ide/roo-code-setup.md) · [ide/opencode-setup.md](./ide/opencode-setup.md) · [ide/hermes-agent-setup.md](./ide/hermes-agent-setup.md) — Client setup guides
+- [CHANGELOG.md](./CHANGELOG.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md) · [LICENSE](./LICENSE)
