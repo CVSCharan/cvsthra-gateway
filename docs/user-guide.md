@@ -1,6 +1,6 @@
 # ORP Gateway — Complete User Guide
 
-> **Who this is for:** Anyone who wants a Cursor-style AI coding setup in **VS Code** (or a local browser chat UI) using **OpenRouter** with strict **\$15/month budget protection**, **loop prevention**, and **parallel task workspaces**—with zero cloud hosting.
+> **Who this is for:** Developers who want multi-model AI coding workflows in **VS Code** (or a local browser cockpit) using **OpenRouter** with configurable **budget thresholds**, **loop detection**, and **parallel task worktrees**—with a local control plane and SQLite ledger.
 
 ---
 

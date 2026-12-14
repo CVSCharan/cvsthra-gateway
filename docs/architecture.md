@@ -1,8 +1,8 @@
-# System Architecture — Personal Cursor-Style Stack (OpenRouter + MCP)
+# ORP Gateway — System Architecture
 
 > **Role Perspective:** Principal AI Developer-Tooling & Platform Architect  
 > **Target:** Cross-platform ("clone, 3 commands, running in <5 minutes" on Windows, macOS, and Linux via `uv` + `orp-gateway` CLI).  
-> **Principle:** Don't rebuild an IDE from scratch. Combine best-in-class open-source VS Code agents + MCP + a local cost-optimizing OpenRouter gateway.
+> **Principle:** Combine open-source IDE coding agents + MCP with a local cost-aware OpenRouter routing gateway.
 
 ---
 

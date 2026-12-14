@@ -1,4 +1,4 @@
-# ORP Gateway — Context Retrieval Hub
+# ORP Gateway — Documentation Index
 
 > **Purpose:** Central context-retrieval index for **ORP Gateway** — a personal, cross-platform OpenRouter smart-routing gateway (`127.0.0.1:4000`) with an embedded local Web UI (`/`) and VS Code agent integration (`/v1`).
 
@@ -20,7 +20,7 @@
 | [../README.md](../README.md) | Quickstart (<5 min), CLI reference, Web UI, profiles, and repo layout. |
 | [user-guide.md](./user-guide.md) | Visual end-to-end user guide (architecture diagrams, Web UI, VS Code, guardrails, daily routine). |
 | [architecture.md](./architecture.md) | System diagram, role-based routing, `router/auto` rules, guardrails, and SQLite schema. |
-| [progress.md](./progress.md) | Milestone tracker (M0–M12), checklists, and decision log. |
+| [progress.md](./progress.md) | Milestone tracker (M0–M23), checklists, and decision log. |
 | [troubleshooting.md](./troubleshooting.md) | `orp-gateway doctor`-driven diagnostics and runtime fixes. |
 | [../ide/roo-code-setup.md](../ide/roo-code-setup.md) | VS Code (Roo Code + Continue + lean MCP) configuration guide. |
 | [../ide/hermes-agent-setup.md](../ide/hermes-agent-setup.md) | Hermes Agent external harness integration guide. |
@@ -35,6 +35,6 @@
 ## 3. Current Status
 
 - **Implemented (`v0.6.1` + `main`):** Full local cockpit (`Overview`, `Chat`, `Usage & Budget`, `Models`, `Smart Routes`, `IDE Setup`, `Doctor & Logs`), Anthropic `/v1/messages` & OpenAI `/v1/responses` adapters, known-pattern outbound secret redaction (`src/secret_guard.py`), Master Brain Top-5 + UCB1 outcome feedback, `stdio` MCP server (`orp-gateway mcp` including `orp_recommend_model`), `orp-gateway setup`, `orp-gateway connect <ide>`, Hermes Agent runner, and isolated `.worktrees/`.
-- **Verification:** **104 hermetic Python tests** (`pytest`) + **12 Vitest frontend tests** passing, `ruff` clean, `oxlint` **0 warnings / 0 errors**, `vite build` (`src/ui/dist/`) + 3-OS CI + `gitleaks` verified.
+- **Verification Status:** **104 hermetic Python tests** (`pytest`) + **12 Vitest frontend tests** passing, `ruff` clean, `oxlint` **0 warnings / 0 errors**, `vite build` (`src/ui/dist/`) + 3-OS CI + `gitleaks` verified.
 - **Architectural Boundary:** `orp-gateway` remains local-first (SQLite + IDE/Hermes harness); multi-tenant BYOK, Neon Postgres RLS, and cloud job orchestration live in the companion repo [`orp-cloud`](https://github.com/CVSCharan/orp-cloud).
-- **Live Status:** Gateway & Web UI running on `127.0.0.1:4000`; 1-week real-world spend test remains open in `docs/progress.md`.
+- **Open Validation:** 1-week real-world spend test in `docs/progress.md`.
