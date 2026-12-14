@@ -33,6 +33,7 @@ def test_mcp_initialize_and_tools_list(tmp_path: Path) -> None:
         "orp_top_models",
         "orp_list_worktrees",
         "orp_create_worktree",
+        "orp_recommend_model",
     }
 
 
@@ -108,6 +109,22 @@ def test_mcp_budget_and_top_models_tools(tmp_path: Path) -> None:
     assert models_resp is not None
     models_data = json.loads(models_resp["result"]["content"][0]["text"])
     assert models_data["top"][0]["id"] == "anthropic/claude-sonnet-4"
+
+    rec_resp = mcp_server.handle_rpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "orp_recommend_model", "arguments": {"task": "code", "budget": "auto"}},
+        },
+        settings=settings,
+        repo_root=tmp_path,
+    )
+    assert rec_resp is not None
+    assert rec_resp["result"]["isError"] is False
+    rec_data = json.loads(rec_resp["result"]["content"][0]["text"])
+    assert rec_data["recommended_primary"] == "anthropic/claude-sonnet-4"
+    assert rec_data["selected_category"] == "code"
 
 
 def test_mcp_serve_stdio_loop(tmp_path: Path) -> None:

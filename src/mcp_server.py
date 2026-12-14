@@ -58,6 +58,28 @@ _TOOLS: list[dict[str, Any]] = [
             "required": ["task"],
         },
     },
+    {
+        "name": "orp_recommend_model",
+        "description": (
+            "Recommend the best primary + fallback models for a task ('code', 'chat', 'reasoning', "
+            "'free') based on Master Brain scores, live cooldown health, and remaining monthly budget."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {
+                    "type": "string",
+                    "enum": ["code", "chat", "reasoning", "free"],
+                    "default": "code",
+                },
+                "budget": {
+                    "type": "string",
+                    "enum": ["auto", "free", "balanced", "max"],
+                    "default": "auto",
+                },
+            },
+        },
+    },
 ]
 
 
@@ -130,6 +152,39 @@ def _call_tool(
             return json.dumps(created, indent=2), False
         except ValueError as exc:
             return json.dumps({"error": str(exc)}), True
+
+    if name == "orp_recommend_model":
+        task = str(arguments.get("task") or "code").strip().lower()
+        budget = str(arguments.get("budget") or "auto").strip().lower()
+        summary = db.get_spend_summary(
+            settings.db_path,
+            soft_alert_usd=settings.soft_alert_usd,
+            hard_cap_usd=settings.monthly_cap_usd,
+        )
+        spent = float(summary.get("spent_usd", 0.0))
+        cap = float(summary.get("hard_cap_usd", settings.monthly_cap_usd))
+        remaining = max(0.0, cap - spent)
+        category = "free" if (budget == "free" or task == "free" or (budget == "auto" and remaining <= 0.25)) else (
+            "code" if task in {"code", "reasoning"} else "chat"
+        )
+        snap = master_brain.get_master_brain_snapshot(settings)
+        candidates = ((snap.get("categories") or {}).get(category) or {}).get("top") or []
+        candidate_ids = [str(m.get("id")) for m in candidates if m.get("id")]
+        from src.gateway import model_cooldown
+
+        healthy = model_cooldown.prioritize_healthy(candidate_ids) if candidate_ids else []
+        primary = healthy[0] if healthy else ("openrouter/free" if category == "free" else "openrouter/auto")
+        return json.dumps(
+            {
+                "task": task,
+                "budget_mode": budget,
+                "selected_category": category,
+                "remaining_usd": round(remaining, 4),
+                "recommended_primary": primary,
+                "fallbacks": healthy[1:3],
+            },
+            indent=2,
+        ), False
 
     return json.dumps({"error": f"Unknown tool: {name}"}), True
 
