@@ -45,7 +45,7 @@
 
 ---
 
-## 2. Industry Best Practices for a Personal Cursor Equivalent
+## 2. Industry Best Practices for a Local AI Coding Gateway
 
 ### A. Accuracy-First, Loop-Free Workload Splitting
 Cheap or weak models often fail diffs and trigger multi-turn retry loops—burning **more** tokens and time than a strong model succeeding on the first pass. Our routing prioritizes **first-pass productivity** over raw per-token cheapness:
@@ -53,7 +53,7 @@ Cheap or weak models often fail diffs and trigger multi-turn retry loops—burni
 | Coding Role | Gateway Profile | Model Strategy | Why |
 | :--- | :--- | :--- | :--- |
 | **Tab Autocomplete (FIM)** | `router/autocomplete` | Fast FIM model (local 7B+ coder or fast cloud Flash) | Low-latency single-line/block completion only; never used for multi-file logic. |
-| **Zero-Risk Utility** | `router/fast` | `openrouter/free` or Flash-tier | Strictly for commit messages, log summaries, regex, and simple Q&A—**never** for complex edits. |
+| **Low-Cost Utility** | `router/fast` | `openrouter/free` or Flash-tier | Strictly for commit messages, log summaries, regex, and simple Q&A—**never** for complex edits. |
 | **Architect / Planning** | `router/plan` | **Vetted Frontier / Reasoning Model** | Gets the architecture right once so implementation doesn't require repeated revisions. |
 | **Multi-File Code Edits** | `router/coding` | **Vetted High-Weight Coding Model** (`openrouter/auto-code` with `allowed_models` whitelist) | High diff/tool-call accuracy minimizes retry loops and wasted revision cycles. |
 | **Hard Debugging / Escalation** | `router/reasoning` | **Top Frontier Reasoning Model** (capped `max_tokens`) | Automatically or manually triggered if a task stalls, breaking loops immediately. |
@@ -78,7 +78,7 @@ MCP replaces ad-hoc copy-pasting with structured, on-demand tool calls:
    - Gateway hashes the **last 3 tool calls (name + normalized arguments) and edit diffs** per session/conversation. If the same hash repeats (or 3 consecutive turns fail without progress), the gateway trips a circuit breaker: it **escalates once** to `router/reasoning` or halts with a clear loop-detected message instead of spinning.
 4. **Reliability-First Fallbacks (Budget-Aware):**
    - For `coding` and `plan`, prioritize provider reliability/throughput with instant cross-provider fallback to another **smoke-tested** flagship coding model.
-   - **Budget-Cap Guard:** With a **\$15/month hard cap**, when local spend reaches **\$10** (soft alert), log a warning and disable automatic escalation to `router/reasoning`; at **\$15** (100% of the cap, reserving the \$5 buffer from the \$10–\$15 window), halt paid routes cleanly rather than silently burning through the budget mid-task.
+   - **Budget-Cap Guard:** With a configurable monthly threshold (e.g. **\$15/month default cap**, **\$10 soft alert**), when local spend reaches the soft alert, log a warning and disable automatic escalation to `router/reasoning`; at 100% of the cap, halt paid routes cleanly before dispatching new requests (pair with an upstream OpenRouter key limit as a second safeguard under concurrency).
 5. **Prompt Caching & Context-Size Discipline:**
    - Enable OpenRouter **Prompt Caching** so repeated agent system prompts + MCP schemas cost a fraction of standard input rates.
    - Set a **soft context-budget alert** (e.g., `prompt_tokens > 32k`) to remind you to start a fresh task/checkpoint before context bloat degrades accuracy and spikes cost.
@@ -94,7 +94,7 @@ MCP replaces ad-hoc copy-pasting with structured, on-demand tool calls:
 8. **Smoke-Test Gate for Primary & Fallback Models:**
    - Before promoting *any* new primary or fallback model from `sync_models.py` into `router/coding` or `router/plan`, run a quick 4-case smoke test (`tool_call`, `diff_edit`, `json_mode`, `reasoning`) to verify it won't break tool-call formatting or cause loops.
 9. **Hard Monthly Cap (Below \$20/mo Subscription Benchmark):**
-   - OpenRouter API Key monthly limit (target **\$10 or \$15/month** chosen in Phase 0, auto-top-up **off**) + gateway `max_tokens` guardrail + local spend telemetry.
+   - OpenRouter API Key monthly limit (e.g. **\$10–\$15/month**, auto-top-up **off**) + gateway `max_tokens` guardrail + local spend telemetry.
 
 ---
 
@@ -121,7 +121,7 @@ MCP replaces ad-hoc copy-pasting with structured, on-demand tool calls:
 
 - **Pure-Python UCB1 Scorer (`src/bandit.py`):** Computes a quality-first reward in `[0.0, 1.0]` from SQLite `requests` and `loop_events` (`success_rate - 0.25 * fallback_rate - 0.40 * loop_rate - cost_penalty`), ranking **only** vetted candidates already defined in `config/profiles.yaml`.
 - **Zero Heavy ML Dependencies:** Uses stdlib `math` only (no PyTorch, no weight-training RL). Inspect via `uv run orp-gateway rank` or `GET /api/bandit`.
-- **External Harnesses (`ide/hermes-agent-setup.md`):** Open-source harnesses like `NousResearch/hermes-agent` connect to `http://127.0.0.1:4000/v1` with `GATEWAY_API_KEY`, sharing the \$15/month cap and loop guard.
+- **External Harnesses (`ide/hermes-agent-setup.md`):** Open-source harnesses like `NousResearch/hermes-agent` connect to `http://127.0.0.1:4000/v1` with `GATEWAY_API_KEY`, sharing the configured monthly cap and loop guard.
 
 ---
 
