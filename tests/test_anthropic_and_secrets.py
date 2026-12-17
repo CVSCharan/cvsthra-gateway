@@ -18,7 +18,7 @@ def test_secret_guard_redacts_common_credentials() -> None:
             "content": (
                 "Debug this config: sk-or-v1-abcdef1234567890abcdef and "
                 "ghp_1234567890abcdefghij123456 and AKIAIOSFODNN7EXAMPLE "
-                "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAK\n-----END RSA PRIVATE KEY-----"
+                "-----BEGIN RSA PRIVATE KEY-----\\nMIIEowIBAAK\\n-----END RSA PRIVATE KEY-----"
             ),
         },
         {
@@ -34,6 +34,21 @@ def test_secret_guard_redacts_common_credentials() -> None:
     assert "BEGIN RSA PRIVATE KEY" not in cleaned[0]["content"]
     assert "[REDACTED_SECRET]" in cleaned[0]["content"]
     assert cleaned[1]["content"][0]["text"] == "Normal text with no secrets"
+
+
+def test_secret_guard_redacts_stateless_github_tokens_without_overmatching() -> None:
+    # Synthetic JWT-like token: long enough to exercise realistic stateless-token shape.
+    token = "ghs_" + ("eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIiwiY2xhaW1zIjoi" * 8) + "sig-part_with-mixed_chars123"
+    harmless = "Keep this ordinary text: release.v2-beta_build-17 and docs/model-updates.md"
+
+    cleaned_token, token_count = secret_guard.redact_text(token)
+    cleaned_harmless, harmless_count = secret_guard.redact_text(harmless)
+
+    assert len(token) > 500
+    assert token_count == 1
+    assert cleaned_token == "[REDACTED_SECRET]"
+    assert harmless_count == 0
+    assert cleaned_harmless == harmless
 
 
 def test_anthropic_messages_non_streaming_and_secret_redaction(tmp_path: Path, monkeypatch) -> None:
@@ -142,7 +157,7 @@ def test_anthropic_messages_streaming_sse(tmp_path: Path, monkeypatch) -> None:
             "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cost": 0.0001},
         }
     )
-    sse_chunks = f"data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n".encode("utf-8")
+    sse_chunks = f"data: {c1}\\n\\ndata: {c2}\\n\\ndata: [DONE]\\n\\n".encode("utf-8")
 
     monkeypatch.setattr(
         gateway.app.state,
