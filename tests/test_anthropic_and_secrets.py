@@ -38,7 +38,11 @@ def test_secret_guard_redacts_common_credentials() -> None:
 
 def test_secret_guard_redacts_stateless_github_tokens_without_overmatching() -> None:
     # Synthetic JWT-like token: long enough to exercise realistic stateless-token shape.
-    token = "ghs_" + ("eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIiwiY2xhaW1zIjoi" * 8) + "sig-part_with-mixed_chars123"
+    token = (
+        "ghs_"
+        + ("eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIiwiY2xhaW1zIjoi" * 8)
+        + "sig-part_with-mixed_chars123"
+    )
     harmless = "Keep this ordinary text: release.v2-beta_build-17 and docs/model-updates.md"
 
     cleaned_token, token_count = secret_guard.redact_text(token)
