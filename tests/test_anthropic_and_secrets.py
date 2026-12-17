@@ -36,6 +36,25 @@ def test_secret_guard_redacts_common_credentials() -> None:
     assert cleaned[1]["content"][0]["text"] == "Normal text with no secrets"
 
 
+def test_secret_guard_redacts_stateless_github_tokens_without_overmatching() -> None:
+    # Synthetic JWT-like token: long enough to exercise realistic stateless-token shape.
+    token = (
+        "ghs_"
+        + ("eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIiwiY2xhaW1zIjoi" * 8)
+        + "sig-part_with-mixed_chars123"
+    )
+    harmless = "Keep this ordinary text: release.v2-beta_build-17 and docs/model-updates.md"
+
+    cleaned_token, token_count = secret_guard.redact_text(token)
+    cleaned_harmless, harmless_count = secret_guard.redact_text(harmless)
+
+    assert len(token) > 500
+    assert token_count == 1
+    assert cleaned_token == "[REDACTED_SECRET]"
+    assert harmless_count == 0
+    assert cleaned_harmless == harmless
+
+
 def test_anthropic_messages_non_streaming_and_secret_redaction(tmp_path: Path, monkeypatch) -> None:
     db_path = tmp_path / "gateway.db"
     db.init_db(db_path)
