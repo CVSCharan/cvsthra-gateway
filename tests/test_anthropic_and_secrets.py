@@ -18,7 +18,7 @@ def test_secret_guard_redacts_common_credentials() -> None:
             "content": (
                 "Debug this config: sk-or-v1-abcdef1234567890abcdef and "
                 "ghp_1234567890abcdefghij123456 and AKIAIOSFODNN7EXAMPLE "
-                "-----BEGIN RSA PRIVATE KEY-----\\nMIIEowIBAAK\\n-----END RSA PRIVATE KEY-----"
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAK\n-----END RSA PRIVATE KEY-----"
             ),
         },
         {
@@ -157,7 +157,7 @@ def test_anthropic_messages_streaming_sse(tmp_path: Path, monkeypatch) -> None:
             "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cost": 0.0001},
         }
     )
-    sse_chunks = f"data: {c1}\\n\\ndata: {c2}\\n\\ndata: [DONE]\\n\\n".encode("utf-8")
+    sse_chunks = f"data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n".encode("utf-8")
 
     monkeypatch.setattr(
         gateway.app.state,
