@@ -30,6 +30,7 @@ from src import (
     harness_opt,
     master_brain,
     mcp_registry,
+    otel,
     responses_adapter,
     routes_hermes,
     routes_workspace,
@@ -82,6 +83,12 @@ _rate_buckets: dict[str, deque[float]] = defaultdict(deque)
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Manage shared upstream HTTP connection pool across the gateway lifecycle."""
+    logger.info(
+        otel.startup_log_line(
+            enabled=settings.otel_enabled,
+            service_name=settings.otel_service_name,
+        )
+    )
     _app.state.shared_client = httpx.AsyncClient(timeout=120.0)
     try:
         yield
@@ -1583,11 +1590,30 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
     if not payload.get("stream"):
         try:
             async with _upstream_client() as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                if resp.status_code in _TRANSIENT_STATUS_CODES and fallbacks:
-                    model_cooldown.record_failure(payload["model"])
-                    retry_payload = {**payload, "model": fallbacks[0]}
-                    resp = await client.post(url, headers=headers, json=retry_payload)
+                is_openrouter_path = (
+                    not requested_model.startswith("custom:")
+                    and url == f"{settings.openrouter_base_url.rstrip('/')}/chat/completions"
+                )
+                async with otel.gen_ai_inference_span(
+                    enabled=settings.otel_enabled and is_openrouter_path,
+                    payload=payload,
+                    requested_model=requested_model,
+                    is_paid=is_paid,
+                ) as gen_ai_span:
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code in _TRANSIENT_STATUS_CODES and fallbacks:
+                        model_cooldown.record_failure(payload["model"])
+                        retry_payload = {**payload, "model": fallbacks[0]}
+                        resp = await client.post(url, headers=headers, json=retry_payload)
+                    final_data: dict[str, Any] | None = None
+                    if resp.status_code < 400:
+                        try:
+                            final_data = resp.json()
+                        except ValueError:
+                            final_data = None
+                    otel.record_final_response(
+                        gen_ai_span, status_code=resp.status_code, data=final_data
+                    )
         except httpx.HTTPError:
             model_cooldown.record_failure(payload["model"])
             if settings.ollama_base_url.strip() and requested_model in {

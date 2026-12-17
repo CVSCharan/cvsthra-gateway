@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     openrouter_app_name: str = "orp-gateway"
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    otel_enabled: bool = False
+    otel_service_name: str = "orp-gateway"
     profiles_path: Path = DEFAULT_PROFILES_PATH
     data_dir: Path = Field(default_factory=default_data_dir)
     db_path: Path = Field(default_factory=default_db_path)

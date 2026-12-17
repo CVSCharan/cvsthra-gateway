@@ -19,6 +19,7 @@
 3. **Agent Guardrails:** Known-pattern outbound secret redaction (`sk-`, `ghp_`, `AKIA`, PEM blocks), hash-based repeated tool-call/diff loop detection, and per-profile token ceilings.
 4. **Developer Workspace:** Embedded `shadcn/ui` Web UI (`http://127.0.0.1:4000/`) with multi-chat, `$0` prompt optimization, isolated `.worktrees/<task>` workflows, `stdio` MCP server (`orp-gateway mcp`), and 1-command IDE auto-wiring (`orp-gateway connect`).
 5. **Model Intelligence:** Master Brain Top-5 rankings across 6 categories, live 30-minute endpoint telemetry, 2–4 model comparison, and UCB1 local outcome feedback (`orp-gateway rank`).
+6. **Optional GenAI Observability (OTel Phase 1, unreleased):** API-only OpenTelemetry — one logical non-streaming span per OpenRouter request (primary + retry) with GenAI semantic attributes, via the optional `orp-gateway[otel]` extra and `ORP_OTEL_ENABLED`; an embedder-configured SDK/exporter is required for export (see [docs/otel-phase1-spec.md](./docs/otel-phase1-spec.md)).
 
 ---
 
@@ -46,6 +47,8 @@ git clone https://github.com/CVSCharan/orp-gateway.git
 cd orp-gateway
 uv sync --locked
 ```
+
+> **Optional OTel instrumentation:** the default install is unchanged. To enable Phase 1 GenAI spans, install the optional extra (`uv sync --extra otel`), configure an OpenTelemetry SDK/provider/exporter in your embedding environment (the gateway installs none; with no SDK every span is a no-op and nothing is exported), and set `ORP_OTEL_ENABLED=true` (optional `ORP_OTEL_SERVICE_NAME`, default `orp-gateway`). See [docs/otel-phase1-spec.md](./docs/otel-phase1-spec.md).
 
 ### 2. Initialize & Start
 ```bash
@@ -130,6 +133,7 @@ orp-gateway/
 │   ├── master_brain.py      # Categorized catalog, USD/INR pricing & Top-5 Master Brain ranker
 │   ├── harness_opt.py       # KV-cache prefix stabilizer, stale tool compactor & failure cooldown
 │   ├── custom_providers.py  # Custom OpenAI-compatible AI provider registry & key storage
+│   ├── otel.py              # API-only GenAI OTel spans (optional extra; off by default)
 │   ├── mcp_registry.py      # Custom MCP servers registry, tool inspection & schema-token meter
 │   ├── mcp_server.py        # Zero-dependency stdio MCP server (budget, Master Brain, recommendations, worktrees)
 │   ├── sync_models.py       # OpenRouter catalog diff & docs/model-updates.md generator
@@ -143,7 +147,7 @@ orp-gateway/
 ├── config/profiles.yaml     # Virtual model profiles & static param allow/deny lists
 ├── ide/                     # Roo Code, Continue, OpenCode, Hermes, .rooignore, AGENTS.template.md
 ├── docs/                    # Context hub, architecture, progress tracker, troubleshooting
-├── tests/                   # Hermetic pytest suite (104 tests) + web Vitest suite (12 tests)
+├── tests/                   # Hermetic pytest suite (149 tests incl. OTel Phase 1 on its branch) + web Vitest suite (12 tests)
 ├── Dockerfile / compose.yaml # Optional container runtime (127.0.0.1:4000:4000 only)
 └── .github/                 # 3-OS Python CI + web-build + gitleaks, templates, CODEOWNERS
 ```
@@ -157,5 +161,6 @@ orp-gateway/
 - [docs/architecture.md](./docs/architecture.md) — System architecture, routing policy, and SQLite data model
 - [docs/progress.md](./docs/progress.md) — Implementation milestones & decision log
 - [docs/troubleshooting.md](./docs/troubleshooting.md) — `orp-gateway doctor` & runtime troubleshooting guide
+- [docs/otel-phase1-spec.md](./docs/otel-phase1-spec.md) — GenAI OTel Phase 1 specification & implementation record (Rev 7)
 - [ide/roo-code-setup.md](./ide/roo-code-setup.md) · [ide/opencode-setup.md](./ide/opencode-setup.md) · [ide/hermes-agent-setup.md](./ide/hermes-agent-setup.md) — Client setup guides
 - [CHANGELOG.md](./CHANGELOG.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md) · [LICENSE](./LICENSE)
