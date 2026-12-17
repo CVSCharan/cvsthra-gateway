@@ -1,6 +1,6 @@
 # Implementation Roadmap & Progress Tracker
 
-> **Status:** `ACTIVE / v0.6.1 RELEASED ON main (7d99637 verified: 104 pytest + 12 Vitest + ruff + oxlint; OTel Phase 1 implemented in 28f0591, docs follow-up b78cf41 on feat/gateway-otel-phase1 / PR #18, CI 5/5 green on 50118345846, merge pending separate approval; Phase 4 live spend test & Phase 13 hardening remaining)`  
+> **Status:** `ACTIVE / v0.7.0 RELEASED ON main (PR #18 OTel Phase 1 + PR #19 ghs_ redaction + PR #20 CI dedup merged; 150 pytest + 12 Vitest + ruff + oxlint + live OTLP smoke test verified; Phase 4 live spend test & Phase 13 hardening remaining)`  
 > **Rule:** Update checklists and the decision log as each milestone or operational change lands.
 
 ---
@@ -23,7 +23,7 @@
 | **Phase 11** | Global UI State, Theme Polish, Chat Ergonomics & `.code-workspace` | `GatewayContext` + `USD`/`INR` persistence, hash tab routing, per-view `ErrorBoundary`, 0-warning `oxlint`, Light/Dark Emerald palette + adaptive logo/favicon, `.md` long-paste folding, `/` slash prompts, code-block copy, and bidirectional VS Code / Antigravity `.code-workspace` Import/Export (`DONE`). | `DONE` |
 | **Phase 12** | Claude Code Adapter, Secret Firewall & Core Perf Pack | Native Anthropic `/v1/messages` adapter (`src/anthropic_adapter.py`), Outbound Secret-Redaction Firewall (`src/secret_guard.py`), inline `@` autocomplete + `Rules: AGENTS.md`, Model Slug `<InfoTip>`s + Full Catalog Copy/Use, `GZipMiddleware` + `/assets/` cache + SQLite indexes, and `React.lazy` + `React.memo` (`DONE`). | `DONE` |
 | **Phase 13** | Security, Concurrency & Version Hardening | Atomic SQLite budget reservations under concurrency, streamed body-size limit + rate limits on `/v1/messages` / `/v1/responses` / compare / smoke-test, single-source version (`pyproject.toml` `0.6.1` ↔ `gateway.py` `0.5.2`), explicit `noindex, nofollow` local UI metadata (`web/index.html`), and deliberate resolution of uncommitted `docs/model-updates.md`. | `PLANNED` |
-| **Phase 14** | GenAI OTel Phase 1 (API-only logical spans) | One non-streaming logical CLIENT span around the OpenRouter primary/retry sequence (`src/otel.py`); GenAI semconv (`v0.1.0` + core `v1.45.0`), sanitized `error.type`, token breakdowns, guarded lifecycle; optional `orp-gateway[otel]` extra, dev-only SDK, `ORP_OTEL_ENABLED`/`ORP_OTEL_SERVICE_NAME` config. Spec: `docs/otel-phase1-spec.md` (Rev 7). | `DONE (PR #18 · impl 28f0591, docs b78cf41, CI 5/5 green; merge pending)` |
+| **Phase 14** | GenAI OTel Phase 1 (API-only logical spans) | One non-streaming logical CLIENT span around the OpenRouter primary/retry sequence (`src/otel.py`); GenAI semconv (`v0.1.0` + core `v1.45.0`), sanitized `error.type`, token breakdowns, guarded lifecycle; optional `orp-gateway[otel]` extra, dev-only SDK, `ORP_OTEL_ENABLED`/`ORP_OTEL_SERVICE_NAME` config. Spec: `docs/otel-phase1-spec.md` (Rev 7). | `DONE (Released in v0.7.0)` |
 
 ---
 

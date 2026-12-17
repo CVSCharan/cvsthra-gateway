@@ -1,6 +1,6 @@
 [project]
 name = "orp-gateway"
-version = "0.6.1"
+version = "0.7.0"
 description = "Local smart-routing AI gateway (OpenAI, Anthropic, Responses API) with FinOps budget caps, Loop Guard, and embedded Web UI backed by OpenRouter"
 readme = "README.md"
 license = "MIT"
