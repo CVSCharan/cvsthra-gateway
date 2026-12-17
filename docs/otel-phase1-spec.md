@@ -1,7 +1,7 @@
 # ORP Gateway — GenAI OpenTelemetry Phase 1 (Specification)
 
-> **Status:** SPECIFICATION ONLY — Revision 7, pending principal approval. No
-> instrumentation code is authorized by this document alone.
+> **Status:** IMPLEMENTED (Revision 7 approved) — `feat/gateway-otel-phase1` @ `28f0591`
+> (PR #18 open; CI 5/5 green on `50115794789`; merge/release pending separate approval).
 > **Branch:** `feat/gateway-otel-phase1` (from `main` @ `8c2136c`)
 > **Scope guardrails:** Phase 13 hardening remains separate backlog. `v0.6.1`
 > release history is preserved; the protected uncommitted

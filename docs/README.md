@@ -22,7 +22,7 @@
 | [architecture.md](./architecture.md) | System diagram, role-based routing, `router/auto` rules, guardrails, and SQLite schema. |
 | [progress.md](./progress.md) | Milestone tracker (M0–M23), checklists, and decision log. |
 | [troubleshooting.md](./troubleshooting.md) | `orp-gateway doctor`-driven diagnostics and runtime fixes. |
-| [otel-phase1-spec.md](./otel-phase1-spec.md) | Rev 7 GenAI OTel Phase 1 spec (implemented on `feat/gateway-otel-phase1` @`879f92c`; §16 implementation record). |
+| [otel-phase1-spec.md](./otel-phase1-spec.md) | Rev 7 GenAI OTel Phase 1 spec (implemented on `feat/gateway-otel-phase1` @`28f0591`, PR #18; §16 implementation record). |
 | [../ide/roo-code-setup.md](../ide/roo-code-setup.md) | VS Code (Roo Code + Continue + lean MCP) configuration guide. |
 | [../ide/hermes-agent-setup.md](../ide/hermes-agent-setup.md) | Hermes Agent external harness integration guide. |
 | [../AGENTS.md](../AGENTS.md) | Agent rules, non-negotiables, and two-lane GitHub workflow. |
@@ -35,7 +35,7 @@
 
 ## 3. Current Status
 
-- **Implemented (`v0.6.1` on `main`; OTel Phase 1 on `feat/gateway-otel-phase1` @`879f92c`, unmerged/unreleased):** Full local cockpit (`Overview`, `Chat`, `Usage & Budget`, `Models`, `Smart Routes`, `IDE Setup`, `Doctor & Logs`), Anthropic `/v1/messages` & OpenAI `/v1/responses` adapters, known-pattern outbound secret redaction (`src/secret_guard.py`), Master Brain Top-5 + UCB1 outcome feedback, `stdio` MCP server (`orp-gateway mcp` including `orp_recommend_model`), `orp-gateway setup`, `orp-gateway connect <ide>`, Hermes Agent runner, isolated `.worktrees/`, and API-only GenAI OTel spans (`src/otel.py`; optional `orp-gateway[otel]` extra, off by default — embedder SDK required for export).
+- **Implemented (`v0.6.1` on `main`; OTel Phase 1 on `feat/gateway-otel-phase1` @`28f0591`, PR #18 open/unmerged):** Full local cockpit (`Overview`, `Chat`, `Usage & Budget`, `Models`, `Smart Routes`, `IDE Setup`, `Doctor & Logs`), Anthropic `/v1/messages` & OpenAI `/v1/responses` adapters, known-pattern outbound secret redaction (`src/secret_guard.py`), Master Brain Top-5 + UCB1 outcome feedback, `stdio` MCP server (`orp-gateway mcp` including `orp_recommend_model`), `orp-gateway setup`, `orp-gateway connect <ide>`, Hermes Agent runner, isolated `.worktrees/`, and API-only GenAI OTel spans (`src/otel.py`; optional `orp-gateway[otel]` extra, off by default — embedder SDK required for export).
 - **Verification Status:** `main`: **104 hermetic Python tests** (`pytest`) + **12 Vitest frontend tests** passing, `ruff` clean, `oxlint` **0 warnings / 0 errors**, `vite build` (`src/ui/dist/`) + 3-OS CI + `gitleaks` verified. OTel branch: **149 pytest** (104 + 45 Phase 1) + `ruff` clean locally; remote CI/PR/merge pending separate approval.
 - **Architectural Boundary:** `orp-gateway` remains local-first (SQLite + IDE/Hermes harness); multi-tenant BYOK, Neon Postgres RLS, and cloud job orchestration live in the companion repo [`orp-cloud`](https://github.com/CVSCharan/orp-cloud).
 - **Open Validation:** 1-week real-world spend test in `docs/progress.md`.
