@@ -1,7 +1,7 @@
 # ORP Gateway — GenAI OpenTelemetry Phase 1 (Specification)
 
-> **Status:** IMPLEMENTED (Revision 7 approved) — `feat/gateway-otel-phase1` @ `28f0591`
-> (PR #18 open; CI 5/5 green on `50115794789`; merge/release pending separate approval).
+> **Status:** IMPLEMENTED (Revision 7 approved) — `feat/gateway-otel-phase1`
+> (implementation `28f0591`, docs follow-up `b78cf41`, PR #18 open; CI 5/5 green on `50118345846`; merge/release pending separate approval).
 > **Branch:** `feat/gateway-otel-phase1` (from `main` @ `8c2136c`)
 > **Scope guardrails:** Phase 13 hardening remains separate backlog. `v0.6.1`
 > release history is preserved; the protected uncommitted
@@ -1112,7 +1112,7 @@ dependency changes, no merges.
 
 ### Implementation record (2026-12-16, Rev 7 approval)
 
-Implemented and verified on `feat/gateway-otel-phase1` (HEAD `8c2136c`):
+Implemented and verified on `feat/gateway-otel-phase1` (branched from `main` @ `8c2136c`; implementation commit `28f0591`, docs follow-up `b78cf41`, PR #18):
 
 - `src/otel.py` (new) — API-only instrumentation: guarded creation,
   `record_exception=False` / `set_status_on_exception=False` /
@@ -1138,7 +1138,4 @@ Implemented and verified on `feat/gateway-otel-phase1` (HEAD `8c2136c`):
 Verification (2026-12-16): Phase 1 suite 45/45 passed; full suite 149/149
 (104 baseline + 45 new); `ruff check` clean on all changed files.
 
-Integrity gate (2026-12-16): branch `feat/gateway-otel-phase1`; HEAD `8c2136c`;
-no commit, push, merge, or release; protected `docs/model-updates.md`
-SHA-256 `39a213547c3b19832dd494abcf152438ccebcbcf8fc19f8d65bf2f303e961520`
-(unchanged). Commit/merge/release require separate approval.
+Integrity gate (2026-12-17): branch `feat/gateway-otel-phase1` (base `main` @ `8c2136c`, implementation `28f0591`, docs `b78cf41`, PR #18 open, CI 5/5 green on `50118345846`); protected `docs/model-updates.md` untouched. Merge and release require separate approval.
