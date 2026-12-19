@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -102,6 +103,15 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id
 CREATE INDEX IF NOT EXISTS idx_requests_timestamp ON requests(timestamp);
 CREATE INDEX IF NOT EXISTS idx_requests_session ON requests(session_id);
 CREATE INDEX IF NOT EXISTS idx_requests_task ON requests(task_id);
+
+CREATE TABLE IF NOT EXISTS budget_reservations (
+    id TEXT PRIMARY KEY,
+    month TEXT NOT NULL,
+    reserved_usd REAL NOT NULL CHECK (reserved_usd >= 0),
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_budget_reservations_month ON budget_reservations(month, created_at);
 """
 
 
@@ -163,6 +173,88 @@ def get_month_spend(
             )
             return 0.0
         return round(float(row["spent_usd"]), 6)
+
+
+def reserve_budget(
+    db_path: Path,
+    *,
+    amount_usd: float,
+    soft_alert_usd: float,
+    hard_cap_usd: float,
+    month: str | None = None,
+) -> str | None:
+    """Atomically reserve budget headroom for one in-flight request.
+
+    Runs under ``BEGIN IMMEDIATE`` so concurrent requests serialize: the check sees
+    committed spend plus other in-flight reservations, never a stale read. Returns a
+    reservation id, or ``None`` when ``spend + reserved + amount`` would exceed the cap.
+    """
+    target_month = month or current_utc_month()
+    amount = max(0.0, float(amount_usd))
+    init_db(db_path)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    reservation_id = uuid.uuid4().hex
+    conn = get_connection(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT spent_usd FROM budget_state WHERE month = ?", (target_month,)
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                """
+                INSERT INTO budget_state (
+                    month, spent_usd, soft_alert_usd, hard_cap_usd, updated_at
+                )
+                VALUES (?, 0.0, ?, ?, ?)
+                """,
+                (target_month, soft_alert_usd, hard_cap_usd, now_iso),
+            )
+            spent = 0.0
+        else:
+            spent = float(row["spent_usd"])
+        reserved = conn.execute(
+            "SELECT COALESCE(SUM(reserved_usd), 0) FROM budget_reservations WHERE month = ?",
+            (target_month,),
+        ).fetchone()[0]
+        if spent + float(reserved) + amount > hard_cap_usd:
+            conn.rollback()
+            return None
+        conn.execute(
+            "INSERT INTO budget_reservations (id, month, reserved_usd, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (reservation_id, target_month, amount, now_iso),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return reservation_id
+
+
+def release_budget_reservation(db_path: Path, reservation_id: str | None) -> None:
+    """Drop an in-flight reservation once its request has completed or failed."""
+    if not reservation_id:
+        return
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM budget_reservations WHERE id = ?", (reservation_id,))
+
+
+def prune_stale_budget_reservations(db_path: Path, *, older_than_seconds: int = 3600) -> int:
+    """Delete reservations orphaned by a crash; returns rows removed.
+
+    Tolerates a database that predates the reservation table (fresh install or
+    upgrade), since this runs at startup before any request initializes the schema.
+    """
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)).isoformat()
+    with get_connection(db_path) as conn:
+        try:
+            cur = conn.execute("DELETE FROM budget_reservations WHERE created_at < ?", (cutoff,))
+        except sqlite3.OperationalError:
+            return 0
+        return cur.rowcount or 0
 
 
 def update_budget_limits(

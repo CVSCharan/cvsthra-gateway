@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
-from src import db, master_brain, worktrees
+from src import __version__, db, master_brain, worktrees
 from src.config import BASE_DIR, Settings
 
 _PROTOCOL_VERSION = "2024-11-05"
@@ -214,7 +214,7 @@ def handle_rpc_message(
             "result": {
                 "protocolVersion": _PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "orp-gateway", "version": "0.5.2"},
+                "serverInfo": {"name": "orp-gateway", "version": __version__},
             },
         }
 

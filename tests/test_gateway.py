@@ -104,7 +104,7 @@ def test_monthly_cap_blocks_paid_routes() -> None:
     db.record_request(
         gateway.settings.db_path,
         role="router/coding",
-        model="anthropic/claude-sonnet-4",
+        model="anthropic/claude-sonnet-5.5",
         cost_usd=15.5,
     )
 
@@ -123,7 +123,7 @@ def test_soft_alert_buffer_halts_escalation_roles_but_allows_coding() -> None:
     db.record_request(
         gateway.settings.db_path,
         role="router/coding",
-        model="anthropic/claude-sonnet-4",
+        model="anthropic/claude-sonnet-5.5",
         cost_usd=10.5,
     )
 
@@ -132,7 +132,7 @@ def test_soft_alert_buffer_halts_escalation_roles_but_allows_coding() -> None:
             200,
             json={
                 "id": "chatcmpl-ok",
-                "model": "anthropic/claude-sonnet-4",
+                "model": "anthropic/claude-sonnet-5.5",
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 2, "cost": 0.0001},
             },
@@ -169,7 +169,7 @@ def test_non_streaming_chat_with_mock_upstream_logs_usage() -> None:
             200,
             json={
                 "id": "chatcmpl-test",
-                "model": "anthropic/claude-sonnet-4",
+                "model": "anthropic/claude-sonnet-5.5",
                 "provider": "Anthropic",
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
                 "usage": {
@@ -195,7 +195,7 @@ def test_non_streaming_chat_with_mock_upstream_logs_usage() -> None:
         json={"model": "router/plan", "messages": [{"role": "user", "content": "plan"}]},
     )
     assert resp.status_code == 200
-    assert captured_payload["model"] == "anthropic/claude-sonnet-4"
+    assert captured_payload["model"] == "anthropic/claude-sonnet-5.5"
     assert "metadata" not in captured_payload
     assert resp.json()["choices"][0]["message"]["content"] == "ok"
 
@@ -210,7 +210,7 @@ def test_streaming_sse_tool_calls_passthrough_and_include_usage() -> None:
     chunk_1 = json.dumps(
         {
             "id": "1",
-            "model": "anthropic/claude-sonnet-4",
+            "model": "anthropic/claude-sonnet-5.5",
             "choices": [
                 {
                     "index": 0,
@@ -232,7 +232,7 @@ def test_streaming_sse_tool_calls_passthrough_and_include_usage() -> None:
     chunk_2 = json.dumps(
         {
             "id": "1",
-            "model": "anthropic/claude-sonnet-4",
+            "model": "anthropic/claude-sonnet-5.5",
             "choices": [
                 {
                     "index": 0,
@@ -246,7 +246,7 @@ def test_streaming_sse_tool_calls_passthrough_and_include_usage() -> None:
     chunk_3 = json.dumps(
         {
             "id": "1",
-            "model": "anthropic/claude-sonnet-4",
+            "model": "anthropic/claude-sonnet-5.5",
             "choices": [],
             "usage": {"prompt_tokens": 50, "completion_tokens": 20, "cost": 0.0012},
         }
@@ -345,7 +345,7 @@ def test_gateway_loop_guard_escalates_once_then_halts_and_logs_events() -> None:
     assert r2.status_code == 200
     assert r3.status_code == 200
     assert r3.headers.get("X-Orp-Loop-Action") == "escalated"
-    assert seen_models[-1] == "anthropic/claude-opus-4"
+    assert seen_models[-1] == "anthropic/claude-opus-5"
     assert r4.status_code == 429
     assert "Loop detected" in r4.json()["detail"]
 
@@ -361,7 +361,7 @@ def test_gateway_loop_guard_halts_instead_of_escalating_in_budget_buffer() -> No
     db.record_request(
         gateway.settings.db_path,
         role="router/coding",
-        model="anthropic/claude-sonnet-4",
+        model="anthropic/claude-sonnet-5.5",
         cost_usd=10.5,
     )
 
@@ -458,13 +458,13 @@ def test_transient_503_triggers_fallback_and_records_flag() -> None:
         json={"model": "router/plan", "messages": [{"role": "user", "content": "plan"}]},
     )
     assert resp.status_code == 200
-    assert attempts == ["anthropic/claude-sonnet-4", "google/gemini-2.5-pro"]
+    assert attempts == ["anthropic/claude-sonnet-5.5", "google/gemini-3.1-pro-preview"]
 
     with db.get_connection(gateway.settings.db_path) as conn:
         row = conn.execute(
             "SELECT model, fallback_used FROM requests ORDER BY id DESC LIMIT 1"
         ).fetchone()
-    assert row["model"] == "google/gemini-2.5-pro"
+    assert row["model"] == "google/gemini-3.1-pro-preview"
     assert row["fallback_used"] == 1
 
 
@@ -489,14 +489,14 @@ def test_streaming_transient_503_triggers_fallback_retry() -> None:
         c1 = json.dumps(
             {
                 "id": "1",
-                "model": "google/gemini-2.5-pro",
+                "model": "google/gemini-3.1-pro-preview",
                 "choices": [{"index": 0, "delta": {"content": "hi"}}],
             }
         )
         c2 = json.dumps(
             {
                 "id": "1",
-                "model": "google/gemini-2.5-pro",
+                "model": "google/gemini-3.1-pro-preview",
                 "choices": [],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 2, "cost": 0.0001},
             }
@@ -517,14 +517,14 @@ def test_streaming_transient_503_triggers_fallback_retry() -> None:
         },
     )
     assert resp.status_code == 200
-    assert attempts == ["anthropic/claude-sonnet-4", "google/gemini-2.5-pro"]
+    assert attempts == ["anthropic/claude-sonnet-5.5", "google/gemini-3.1-pro-preview"]
     assert '"content": "hi"' in resp.text
 
     with db.get_connection(gateway.settings.db_path) as conn:
         row = conn.execute(
             "SELECT model, fallback_used FROM requests ORDER BY id DESC LIMIT 1"
         ).fetchone()
-    assert row["model"] == "google/gemini-2.5-pro"
+    assert row["model"] == "google/gemini-3.1-pro-preview"
     assert row["fallback_used"] == 1
 
 
