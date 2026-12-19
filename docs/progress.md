@@ -1,6 +1,6 @@
 # Implementation Roadmap & Progress Tracker
 
-> **Status:** `ACTIVE / main @ 9df3f9f (v0.7.0 + PR #27 Phase 13 partial hardening merged; 155 pytest + 12 Vitest + ruff + oxlint + CI 50508887538 5/5 green; Phase 4 live spend test & remaining Phase 13 limits open)`  
+> **Status:** `ACTIVE / main @ 9df3f9f (v0.7.0 + PR #27 Phase 13 partial hardening merged; 160 pytest + 12 Vitest + ruff + oxlint + CI 50508887538 5/5 green; Phase 4 live spend test & remaining Phase 13 limits open)`  
 > **Rule:** Update checklists and the decision log as each milestone or operational change lands.
 
 ---
@@ -22,7 +22,7 @@
 | **Phase 10** | Product Design System, Connect & Guard, Hardening & Multimodal Chat | Unified `<PageHeader />` & polished `<Table />`, visual **Connect & Guard** SVG guide (`ConnectGuide.tsx`), rotating logger + `RATE_LIMIT_RPM` + 2 MB guard + Vite chunk splitting, Radix `<Tooltip>`/`<InfoTip>` audit, and model-aware File/Image uploads + capability pills + Retry (`DONE`). | `DONE` |
 | **Phase 11** | Global UI State, Theme Polish, Chat Ergonomics & `.code-workspace` | `GatewayContext` + `USD`/`INR` persistence, hash tab routing, per-view `ErrorBoundary`, 0-warning `oxlint`, Light/Dark Emerald palette + adaptive logo/favicon, `.md` long-paste folding, `/` slash prompts, code-block copy, and bidirectional VS Code / Antigravity `.code-workspace` Import/Export (`DONE`). | `DONE` |
 | **Phase 12** | Claude Code Adapter, Secret Firewall & Core Perf Pack | Native Anthropic `/v1/messages` adapter (`src/anthropic_adapter.py`), Outbound Secret-Redaction Firewall (`src/secret_guard.py`), inline `@` autocomplete + `Rules: AGENTS.md`, Model Slug `<InfoTip>`s + Full Catalog Copy/Use, `GZipMiddleware` + `/assets/` cache + SQLite indexes, and `React.lazy` + `React.memo` (`DONE`). | `DONE` |
-| **Phase 13** | Security, Concurrency & Version Hardening | Atomic SQLite budget reservations (`src/db.py`, `src/gateway.py`, `tests/test_budget_reservations.py`), single-source version (`src/__init__.py`), and `noindex, nofollow` local UI metadata (`web/index.html`) (`DONE`, merged in PR #27 `9df3f9f`). Remaining: streamed body-size limit + rate limits on `/v1/messages` / `/v1/responses` / compare / smoke-test, and deliberate resolution of uncommitted `docs/model-updates.md`. | `IN PROGRESS` |
+| **Phase 13** | Security, Concurrency & Version Hardening | Atomic SQLite budget reservations (`src/db.py`, `src/gateway.py`, `tests/test_budget_reservations.py`), single-source version (`src/__init__.py`), and `noindex, nofollow` local UI metadata (`web/index.html`) (`DONE`, merged in PR #27 `9df3f9f`). Streamed body-size limit (`_read_json_body`, all 13 request-body reads) and RPM limits on `/v1/messages`, `/v1/responses`, `/api/actions/*` (`tests/test_hardening_limits.py`; no `/api/compare` exists in the backend). Remaining: deliberate resolution of uncommitted `docs/model-updates.md`. | `IN PROGRESS` |
 | **Phase 14** | GenAI OTel Phase 1 (API-only logical spans) | One non-streaming logical CLIENT span around the OpenRouter primary/retry sequence (`src/otel.py`); GenAI semconv (`v0.1.0` + core `v1.45.0`), sanitized `error.type`, token breakdowns, guarded lifecycle; optional `orp-gateway[otel]` extra, dev-only SDK, `ORP_OTEL_ENABLED`/`ORP_OTEL_SERVICE_NAME` config. Spec: `docs/otel-phase1-spec.md` (Rev 7). | `DONE (Released in v0.7.0)` |
 
 ---

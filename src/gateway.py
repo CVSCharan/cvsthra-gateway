@@ -111,6 +111,15 @@ app.state.rate_buckets = _rate_buckets
 loop_guard = LoopGuard()
 
 
+_RATE_LIMITED_PATHS = {"/v1/chat/completions", "/v1/messages", "/v1/responses"}
+_RATE_LIMITED_PREFIX = "/api/actions/"
+
+
+def _rate_limited(path: str) -> bool:
+    """Return True for model-calling endpoints that consume upstream spend."""
+    return path in _RATE_LIMITED_PATHS or path.startswith(_RATE_LIMITED_PREFIX)
+
+
 @app.middleware("http")
 async def _hardening_middleware(request: Request, call_next: Any) -> Response:
     """Enforce payload size limit, sliding-window RPM rate limit, and API security headers."""
@@ -125,7 +134,7 @@ async def _hardening_middleware(request: Request, call_next: Any) -> Response:
                 content={"detail": "Request payload exceeds maximum allowed size"},
             )
 
-    if path == "/v1/chat/completions" and settings.rate_limit_rpm > 0:
+    if _rate_limited(path) and request.method == "POST" and settings.rate_limit_rpm > 0:
         client_key = request.client.host if request.client else "local"
         now = time.monotonic()
         bucket = _rate_buckets[client_key]
@@ -148,6 +157,25 @@ async def _hardening_middleware(request: Request, call_next: Any) -> Response:
     elapsed_ms = int((time.monotonic() - started) * 1000)
     logger.info("%s %s -> %d (%dms)", request.method, path, resp.status_code, elapsed_ms)
     return resp
+
+
+async def _read_json_body(request: Request) -> Any:
+    """Read a JSON request body, enforcing the byte cap even without Content-Length."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > settings.max_request_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="Request payload exceeds maximum allowed size",
+            )
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    try:
+        return json.loads(raw) if raw else {}
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
 
 
 _REQUIRED_PAYLOAD_KEYS = {"model", "messages", "stream", "stream_options", "max_tokens"}
@@ -607,7 +635,7 @@ def api_auto_pick_profiles() -> dict[str, Any]:
 @app.put("/api/profiles/{role:path}", dependencies=[Depends(_verify_auth)])
 async def api_update_profile(role: str, request: Request) -> dict[str, Any]:
     """Update a virtual profile in profiles.yaml and reload live without restarting."""
-    body = await request.json()
+    body = await _read_json_body(request)
     raw_fb = body.get("fallbacks")
     fallbacks: list[str] | None = None
     if raw_fb is not None:
@@ -732,7 +760,7 @@ def api_sync_models() -> dict[str, Any]:
 @app.post("/api/actions/smoke-test", dependencies=[Depends(_verify_auth)])
 async def api_smoke_test(request: Request) -> dict[str, Any]:
     """Run the 4-case smoke-test promotion gate for a candidate model."""
-    body = await request.json()
+    body = await _read_json_body(request)
     model_id = str(body.get("model", "")).strip()
     if not model_id:
         raise HTTPException(status_code=400, detail="Missing 'model' field")
@@ -756,7 +784,7 @@ def api_get_budget() -> dict[str, Any]:
 @app.put("/api/budget", dependencies=[Depends(_verify_auth)])
 async def api_update_budget(request: Request) -> dict[str, Any]:
     """Adjust monthly soft/hard budget caps live without resetting spend."""
-    body = await request.json()
+    body = await _read_json_body(request)
     try:
         soft = round(float(body.get("soft_alert_usd", settings.soft_alert_usd)), 2)
         cap = round(float(body.get("hard_cap_usd", settings.monthly_cap_usd)), 2)
@@ -846,7 +874,7 @@ def api_get_settings() -> dict[str, Any]:
 @app.put("/api/settings", dependencies=[Depends(_verify_auth)])
 async def api_update_settings(request: Request) -> dict[str, Any]:
     """Validate and apply gateway defaults and write-only keys without restart."""
-    body = await request.json()
+    body = await _read_json_body(request)
     try:
         usd_inr = round(float(body.get("usd_inr_rate", settings.usd_inr_rate)), 4)
         soft = round(float(body.get("soft_alert_usd", settings.soft_alert_usd)), 2)
@@ -939,7 +967,7 @@ def api_list_providers() -> dict[str, Any]:
 @app.post("/api/providers", dependencies=[Depends(_verify_auth)])
 async def api_upsert_provider(request: Request) -> dict[str, Any]:
     """Add or update a custom AI provider; write-only API key persists to .env."""
-    body = await request.json()
+    body = await _read_json_body(request)
     raw_models = body.get("models")
     models = (
         [str(m) for m in raw_models]
@@ -980,7 +1008,7 @@ def api_list_mcp_servers() -> dict[str, Any]:
 @app.post("/api/mcp-servers", dependencies=[Depends(_verify_auth)])
 async def api_upsert_mcp_server(request: Request) -> dict[str, Any]:
     """Add an MCP server via form fields or standard mcpServers JSON import."""
-    body = await request.json()
+    body = await _read_json_body(request)
     raw_json = str(body.get("mcp_json") or "").strip()
     try:
         if raw_json:
@@ -1006,7 +1034,7 @@ async def api_upsert_mcp_server(request: Request) -> dict[str, Any]:
 @app.patch("/api/mcp-servers/{server_id}", dependencies=[Depends(_verify_auth)])
 async def api_toggle_mcp_server(server_id: str, request: Request) -> dict[str, Any]:
     """Enable or disable a configured MCP server."""
-    body = await request.json()
+    body = await _read_json_body(request)
     try:
         return mcp_registry.toggle_mcp_server(
             settings, server_id, enabled=bool(body.get("enabled", True))
@@ -1150,7 +1178,7 @@ def api_list_chats() -> dict[str, Any]:
 @app.post("/api/chats", dependencies=[Depends(_verify_auth)])
 async def api_create_chat(request: Request) -> dict[str, Any]:
     """Create or update a bounded chat session."""
-    body = await request.json()
+    body = await _read_json_body(request)
     session_id = str(body.get("id") or f"chat-{uuid.uuid4().hex[:10]}").strip()
     title = str(body.get("title") or "New Chat").strip()
     model = str(body.get("model") or "router/auto").strip()
@@ -1175,7 +1203,7 @@ def api_get_chat(session_id: str) -> dict[str, Any]:
 @app.post("/api/chats/{session_id}/messages", dependencies=[Depends(_verify_auth)])
 async def api_append_chat_message(session_id: str, request: Request) -> dict[str, Any]:
     """Persist a chat message turn with bounded per-session storage."""
-    body = await request.json()
+    body = await _read_json_body(request)
     role = str(body.get("role", "")).strip()
     content = str(body.get("content", ""))
     if role not in {"user", "assistant"}:
@@ -1233,7 +1261,7 @@ def api_delete_chat(session_id: str) -> dict[str, Any]:
 @app.post("/api/chat/optimize-prompt", dependencies=[Depends(_verify_auth)])
 async def api_optimize_prompt(request: Request) -> dict[str, Any]:
     """Optimize a draft prompt using a $0 free model and return structured confirmation data."""
-    body = await request.json()
+    body = await _read_json_body(request)
     raw_draft = str(body.get("draft") or "").strip()
     if not raw_draft:
         raise HTTPException(status_code=400, detail="Draft prompt cannot be empty")
@@ -1868,14 +1896,14 @@ async def _dispatch_chat_completion(
 @app.post("/v1/chat/completions", dependencies=[Depends(_verify_auth)])
 async def chat_completions(request: Request) -> Any:
     """Proxy OpenAI-compatible chat completions (streaming & non-streaming) to OpenRouter."""
-    body = await request.json()
+    body = await _read_json_body(request)
     return await _execute_chat_completion(request, body)
 
 
 @app.post("/v1/messages", dependencies=[Depends(_verify_anthropic_or_bearer_auth)])
 async def anthropic_messages(request: Request) -> Any:
     """Anthropic Messages API (/v1/messages) adapter for Claude Code and Anthropic SDKs."""
-    raw_body = await request.json()
+    raw_body = await _read_json_body(request)
     requested_model = str(raw_body.get("model") or "router/coding")
     openai_body = anthropic_adapter.anthropic_to_openai_request(raw_body)
     resp = await _execute_chat_completion(request, openai_body)
@@ -1904,7 +1932,7 @@ async def anthropic_messages(request: Request) -> Any:
 @app.post("/v1/responses", dependencies=[Depends(_verify_auth)])
 async def openai_responses(request: Request) -> Any:
     """OpenAI Responses API (/v1/responses) adapter for OpenCode, Codex CLI, and SDKs."""
-    raw_body = await request.json()
+    raw_body = await _read_json_body(request)
     requested_model = str(raw_body.get("model") or "router/coding")
     openai_body = responses_adapter.responses_to_openai_request(raw_body)
     resp = await _execute_chat_completion(request, openai_body)
