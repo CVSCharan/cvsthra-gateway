@@ -98,11 +98,7 @@ def test_rate_limit_applies_to_messages_and_responses_adapters(monkeypatch) -> N
 def test_rate_limit_applies_to_smoke_test_action(monkeypatch) -> None:
     monkeypatch.setattr(gateway.settings, "rate_limit_rpm", 1)
     gateway._rate_buckets.clear()
-    first = _request(
-        "POST", "/api/actions/smoke-test", headers=_headers(), json={"model": ""}
-    )
-    second = _request(
-        "POST", "/api/actions/smoke-test", headers=_headers(), json={"model": ""}
-    )
+    first = _request("POST", "/api/actions/smoke-test", headers=_headers(), json={"model": ""})
+    second = _request("POST", "/api/actions/smoke-test", headers=_headers(), json={"model": ""})
     assert first.status_code == 400  # reached the handler
     assert second.status_code == 429
