@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from src import (
+    __version__,
     alerts,
     anthropic_adapter,
     bandit,
@@ -91,13 +92,16 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     )
     _app.state.shared_client = httpx.AsyncClient(timeout=120.0)
     try:
+        stale = db.prune_stale_budget_reservations(settings.db_path)
+        if stale:
+            logger.warning("Pruned %d stale budget reservation(s) from a previous run", stale)
         yield
     finally:
         await _app.state.shared_client.aclose()
         _app.state.shared_client = None
 
 
-app = FastAPI(title="ORP Gateway Local AI Gateway", version="0.5.2", lifespan=_lifespan)
+app = FastAPI(title="ORP Gateway Local AI Gateway", version=__version__, lifespan=_lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.state.upstream_transport = None  # Injectable httpx.AsyncBaseTransport for hermetic tests
 app.state.sync_transport = None  # Injectable httpx.BaseTransport for sync/smoke tests
@@ -214,6 +218,41 @@ def _normalize_params(payload: dict[str, Any], profile: ProfileConfig | None) ->
 def _apply_prompt_caching(messages: Any) -> Any:
     """Keep system messages at the top and attach ephemeral cache_control markers."""
     return harness_opt.stabilize_cache_prefix(messages)
+
+
+_DEFAULT_ESTIMATE_OUTPUT_TOKENS = 4096
+_DEFAULT_ESTIMATE_USD_PER_M = 5.0  # conservative ceiling when a model is not in the snapshot
+
+
+def _estimate_request_cost_usd(payload: dict[str, Any]) -> float:
+    """Conservative pre-dispatch cost estimate for an atomic budget reservation.
+
+    Uses the cached Master Brain snapshot for per-1M pricing of the primary model and
+    the worst case of its fallbacks; unknown models use a conservative ceiling. Input
+    tokens are estimated from UTF-8 bytes (1.5x) and output is bounded by max_tokens.
+    """
+    prompt_bytes = len(json.dumps(payload.get("messages") or []).encode("utf-8"))
+    input_tokens = int(prompt_bytes * 1.5) + 64
+    try:
+        max_out = int(payload.get("max_tokens") or _DEFAULT_ESTIMATE_OUTPUT_TOKENS)
+    except (TypeError, ValueError):
+        max_out = _DEFAULT_ESTIMATE_OUTPUT_TOKENS
+    max_out = max(1, min(max_out, _DEFAULT_ESTIMATE_OUTPUT_TOKENS))
+
+    in_per_m = out_per_m = _DEFAULT_ESTIMATE_USD_PER_M
+    snapshot = master_brain.get_master_brain_snapshot(settings)
+    if isinstance(snapshot, dict):
+        entries: dict[str, dict[str, Any]] = {}
+        for cat in (snapshot.get("categories") or {}).values():
+            for m in (cat or {}).get("catalog") or []:
+                if isinstance(m, dict) and m.get("id"):
+                    entries[str(m["id"])] = m
+        primary = entries.get(str(payload.get("model")))
+        if primary:
+            in_per_m = float(primary.get("prompt_usd_1m") or _DEFAULT_ESTIMATE_USD_PER_M)
+            out_per_m = float(primary.get("completion_usd_1m") or _DEFAULT_ESTIMATE_USD_PER_M)
+    est = (input_tokens / 1_000_000) * in_per_m + (max_out / 1_000_000) * out_per_m
+    return round(est, 6)
 
 
 def _resolve_payload(body: dict[str, Any]) -> tuple[dict[str, Any], str, bool, list[str]]:
@@ -1587,6 +1626,62 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
     req_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
     started = time.monotonic()
 
+    reservation_id: str | None = None
+    if is_paid:
+        estimated = _estimate_request_cost_usd(payload)
+        reservation_id = db.reserve_budget(
+            settings.db_path,
+            amount_usd=estimated,
+            soft_alert_usd=settings.soft_alert_usd,
+            hard_cap_usd=settings.monthly_cap_usd,
+        )
+        if reservation_id is None:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    "Monthly hard cap reached: this request's estimated cost "
+                    f"(${estimated:.4f}) would exceed the ${settings.monthly_cap_usd:.2f} cap "
+                    "including in-flight reservations. Use router/free or raise MONTHLY_CAP_USD."
+                ),
+            )
+    try:
+        return await _dispatch_chat_completion(
+            request=request,
+            payload=payload,
+            requested_model=requested_model,
+            is_paid=is_paid,
+            fallbacks=fallbacks,
+            url=url,
+            headers=headers,
+            tags=tags,
+            loop_action_header=loop_action_header,
+            redacted_count=redacted_count,
+            req_id=req_id,
+            started=started,
+            reservation_id=reservation_id,
+        )
+    finally:
+        if not payload.get("stream"):
+            db.release_budget_reservation(settings.db_path, reservation_id)
+
+
+async def _dispatch_chat_completion(
+    *,
+    request: Request,
+    payload: dict[str, Any],
+    requested_model: str,
+    is_paid: bool,
+    fallbacks: list[str],
+    url: str,
+    headers: dict[str, str],
+    tags: dict[str, Any],
+    loop_action_header: str | None,
+    redacted_count: int,
+    req_id: str,
+    started: float,
+    reservation_id: str | None = None,
+) -> Response:
+
     if not payload.get("stream"):
         try:
             async with _upstream_client() as client:
@@ -1758,6 +1853,7 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
                     tags=tags,
                     generation_id=generation_id,
                 )
+            db.release_budget_reservation(settings.db_path, reservation_id)
 
     resp_headers: dict[str, str] = {"X-Request-Id": req_id}
     if loop_action_header:

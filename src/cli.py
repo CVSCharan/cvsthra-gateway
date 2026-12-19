@@ -642,14 +642,10 @@ def cmd_connect(
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the orp-gateway CLI argument parser."""
-    from importlib.metadata import PackageNotFoundError, version
+    from src import __version__
 
-    try:
-        pkg_ver = version("orp-gateway")
-    except PackageNotFoundError:
-        pkg_ver = "0.6.1"
     parser = argparse.ArgumentParser(prog="orp-gateway", description="ORP Gateway CLI")
-    parser.add_argument("-V", "--version", action="version", version=f"orp-gateway {pkg_ver}")
+    parser.add_argument("-V", "--version", action="version", version=f"orp-gateway {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     init_p = sub.add_parser("init", help="Initialize .env and data/log directories")
