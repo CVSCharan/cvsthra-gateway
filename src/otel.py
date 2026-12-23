@@ -105,6 +105,8 @@ def _set_start_attributes(
     choice_count = _valid_int(payload.get("n"))
     if choice_count is not None and choice_count != 1:
         _safe_set(span, "gen_ai.request.choice.count", choice_count)
+    _safe_set(span, "cvsthra.requested_model", requested_model)
+    _safe_set(span, "cvsthra.is_paid", bool(is_paid))
     _safe_set(span, "orp.requested_model", requested_model)
     _safe_set(span, "orp.is_paid", bool(is_paid))
 

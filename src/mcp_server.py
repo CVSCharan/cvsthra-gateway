@@ -83,6 +83,21 @@ _TOOLS: list[dict[str, Any]] = [
 ]
 
 
+_TOOL_ALIASES: dict[str, str] = {
+    "cvsthra_get_budget": "orp_get_budget",
+    "cvsthra_top_models": "orp_top_models",
+    "cvsthra_list_worktrees": "orp_list_worktrees",
+    "cvsthra_create_worktree": "orp_create_worktree",
+    "cvsthra_recommend_model": "orp_recommend_model",
+}
+
+
+def get_registered_tools() -> list[dict[str, Any]]:
+    """Return canonical tools plus cvsthra_* aliases for compatibility."""
+    aliases = [{**t, "name": t["name"].replace("orp_", "cvsthra_", 1)} for t in _TOOLS]
+    return [*aliases, *_TOOLS]
+
+
 def _call_tool(
     name: str,
     arguments: dict[str, Any],
@@ -91,6 +106,7 @@ def _call_tool(
     repo_root: Path,
 ) -> tuple[str, bool]:
     """Execute an MCP tool and return (json_text, is_error)."""
+    name = _TOOL_ALIASES.get(name, name)
     if name == "orp_get_budget":
         month = arguments.get("month")
         summary = db.get_spend_summary(
