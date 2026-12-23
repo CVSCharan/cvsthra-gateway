@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-23
+
+### Fixed & Added
+- **Custom Provider `.env` Auto-Load (`src/config.py`, `src/gateway.py`, `tests/test_custom_providers_env.py`, PR #30):** Added `load_env_into_environ()` so dynamic `ORP_PROVIDER_*_KEY` entries in `.env` are populated into `os.environ` at startup (`serve`, `launchd`, `systemd`) without overriding explicit process environment variables.
+- **CLI `--debug` / `--verbose` Diagnostics (`src/cli.py`, `tests/test_cli.py`, `README.md`, PR #31):** Added `--debug` / `--verbose` (`ORP_DEBUG=1`) secret-free startup diagnostics and debug logging on `orp-gateway serve`, plus `.env` auto-load before `uvicorn.run`.
+
+## [0.7.1] - 2026-12-20
+
+### Security & Hardening
+- **Phase 13 Limits & Model Snapshot (`src/gateway.py`, `tests/test_hardening_limits.py`, `docs/model-updates.md`, PR #29):** Added streamed request-body size enforcement (`_read_json_body`) even when `Content-Length` is absent, extended RPM rate limiting to `/v1/messages`, `/v1/responses`, and `/api/actions/*`, and updated `docs/model-updates.md`.
+
 ## [0.7.0] - 2026-12-18
 
 ### Added
