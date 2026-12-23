@@ -43,6 +43,7 @@ from src.config import (
     BASE_DIR,
     ProfileConfig,
     Settings,
+    load_env_into_environ,
     load_profiles,
     persist_env_updates,
     save_profile_update,
@@ -53,6 +54,7 @@ from src.router import classify_auto_role
 logger = logging.getLogger("orp-gateway")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
+load_env_into_environ()
 settings = Settings()
 profiles: dict[str, ProfileConfig] = load_profiles(settings.profiles_path)
 model_cooldown = harness_opt.ModelCooldownTracker()

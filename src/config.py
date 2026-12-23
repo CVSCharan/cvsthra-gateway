@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -155,3 +156,21 @@ def persist_env_updates(updates: dict[str, str], env_path: Path | None = None) -
     for key, val in remaining.items():
         new_lines.append(f"{key}={val}")
     target.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+
+def load_env_into_environ(env_path: Path | None = None) -> None:
+    """Populate os.environ from .env for dynamic keys without overriding explicit env vars."""
+    target = env_path if env_path is not None else (BASE_DIR / ".env")
+    if not target.exists():
+        return
+    for raw_line in target.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
+            val = val[1:-1]
+        if key:
+            os.environ.setdefault(key, val)
