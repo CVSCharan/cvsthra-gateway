@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import logging
 import os
 import platform
 import secrets
@@ -29,7 +30,13 @@ from src import (
     update,
     worktrees,
 )
-from src.config import BASE_DIR, Settings, load_profiles, persist_env_updates
+from src.config import (
+    BASE_DIR,
+    Settings,
+    load_env_into_environ,
+    load_profiles,
+    persist_env_updates,
+)
 
 LOOPBACK_HOSTS = {"127.0.0.1", "::1"}
 
@@ -140,8 +147,18 @@ def cmd_setup(
     return 0
 
 
-def cmd_serve(host: str = "127.0.0.1", port: int = 4000) -> int:
-    """Start the local FastAPI gateway strictly on a loopback address."""
+def cmd_serve(
+    host: str = "127.0.0.1",
+    port: int = 4000,
+    debug: bool = False,
+) -> int:
+    """Start the local FastAPI gateway strictly on a loopback address.
+
+    Args:
+        host: Loopback bind host (127.0.0.1 or ::1).
+        port: TCP port for the gateway.
+        debug: If True, enable verbose request/auth/config logging (or set ORP_DEBUG=1).
+    """
     if not _is_loopback(host):
         print(
             f"Refusing non-loopback host '{host}'. Security policy allows only 127.0.0.1 or ::1.",
@@ -149,7 +166,18 @@ def cmd_serve(host: str = "127.0.0.1", port: int = 4000) -> int:
         )
         return 2
 
-    uvicorn.run("src.gateway:app", host=host, port=port, log_level="info")
+    # Auto-load .env into os.environ so ORP_PROVIDER_*_KEY and other custom
+    # provider secrets are available without requiring `uvicorn --env-file .env`.
+    load_env_into_environ(BASE_DIR / ".env")
+
+    # Honour --debug / --verbose flag or ORP_DEBUG=1 for request-level diagnostics.
+    if debug or os.getenv("ORP_DEBUG", "").lower() in ("1", "true"):
+        logging.getLogger("orp-gateway").setLevel(logging.DEBUG)
+        for lib in ("httpx", "urllib3", "httpcore"):
+            logging.getLogger(lib).setLevel(logging.WARNING)
+
+    log_level = "debug" if debug else "info"
+    uvicorn.run("src.gateway:app", host=host, port=port, log_level=log_level)
     return 0
 
 
@@ -646,6 +674,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(prog="orp-gateway", description="ORP Gateway CLI")
     parser.add_argument("-V", "--version", action="version", version=f"orp-gateway {__version__}")
+    parser.add_argument(
+        "--debug",
+        "--verbose",
+        dest="debug",
+        action="store_true",
+        help="Enable verbose request/auth/config diagnostics (or set ORP_DEBUG=1)",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     init_p = sub.add_parser("init", help="Initialize .env and data/log directories")
@@ -665,6 +700,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--host", default="127.0.0.1", help="Loopback bind host (127.0.0.1 or ::1)"
     )
     serve_p.add_argument("--port", type=int, default=4000, help="TCP port (default: 4000)")
+    serve_p.add_argument(
+        "--debug",
+        "--verbose",
+        dest="serve_debug",
+        action="store_true",
+        default=False,
+        help="Verbose request/auth/config logging for this serve process",
+    )
 
     doc_p = sub.add_parser("doctor", help="Check local environment health")
     doc_p.add_argument("--port", type=int, default=4000, help="Port to check (default: 4000)")
@@ -758,9 +801,46 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _debug_diagnostics(command: str) -> None:
+    """Print safe, secret-free config diagnostics to stderr when --debug is active."""
+    env_file = BASE_DIR / ".env"
+    settings = Settings(_env_file=env_file if env_file.exists() else None)
+    print(f"[debug] command={command}", file=sys.stderr)
+    print(
+        f"[debug] base_dir={BASE_DIR} env_file={env_file} exists={env_file.exists()}",
+        file=sys.stderr,
+    )
+    print(
+        f"[debug] data_dir={settings.data_dir} db_path={settings.db_path} "
+        f"usage_log={settings.usage_log_path}",
+        file=sys.stderr,
+    )
+    key = settings.openrouter_api_key or ""
+    or_state = "set" if key and not key.startswith("sk-or-v1-replace") else "missing"
+    print(
+        f"[debug] openrouter_key={or_state} "
+        f"gateway_key={'set' if settings.gateway_api_key else 'missing'} "
+        f"monthly_cap_usd={settings.monthly_cap_usd}",
+        file=sys.stderr,
+    )
+    provider_keys = sorted(k for k in os.environ if k.startswith("ORP_PROVIDER_"))
+    print(
+        f"[debug] custom_provider_env_keys={provider_keys} "
+        f"profiles_path={settings.profiles_path} exists={settings.profiles_path.exists()}",
+        file=sys.stderr,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point."""
     args = build_parser().parse_args(argv)
+    debug = bool(getattr(args, "debug", False)) or os.getenv("ORP_DEBUG", "").lower() in (
+        "1",
+        "true",
+    )
+    load_env_into_environ()
+    if debug:
+        _debug_diagnostics(args.command)
     if args.command == "init":
         return cmd_init(non_interactive=args.non_interactive)
     if args.command == "setup":
@@ -771,7 +851,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             dry_run=args.dry_run,
         )
     if args.command == "serve":
-        return cmd_serve(host=args.host, port=args.port)
+        serve_debug = getattr(args, "serve_debug", False) or debug
+        return cmd_serve(host=args.host, port=args.port, debug=serve_debug)
     if args.command == "doctor":
         return cmd_doctor(
             check_network=args.network,

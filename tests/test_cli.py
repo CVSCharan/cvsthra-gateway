@@ -83,6 +83,61 @@ def test_spend_cli_outputs_sqlite_summary(
     assert "router/coding" in out
 
 
+def test_serve_auto_loads_dotenv_into_environ(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("ORP_PROVIDER_CUSTOM_KEY=secret-from-dotenv\n", encoding="utf-8")
+    monkeypatch.delenv("ORP_PROVIDER_CUSTOM_KEY", raising=False)
+    monkeypatch.setattr(cli, "BASE_DIR", tmp_path)
+
+    captured: dict[str, object] = {}
+
+    def fake_run(app: str, **kwargs: object) -> None:
+        captured["app"] = app
+        captured.update(kwargs)
+
+    monkeypatch.setattr(cli.uvicorn, "run", fake_run)
+    rc = cli.cmd_serve(host="127.0.0.1", port=4567)
+    assert rc == 0
+    import os
+
+    assert os.environ["ORP_PROVIDER_CUSTOM_KEY"] == "secret-from-dotenv"
+    assert captured["app"] == "src.gateway:app"
+    assert captured["port"] == 4567
+    assert captured["log_level"] == "info"
+
+
+def test_serve_debug_flag_enables_debug_log_level(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli, "BASE_DIR", tmp_path)
+    captured: dict[str, object] = {}
+
+    def fake_run(app: str, **kwargs: object) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr(cli.uvicorn, "run", fake_run)
+    rc = cli.cmd_serve(host="127.0.0.1", port=4000, debug=True)
+    assert rc == 0
+    assert captured["log_level"] == "debug"
+
+
+def test_cli_accepts_global_debug_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(cli, "_check_port_free", lambda host, port: True)
+    monkeypatch.setattr(cli, "_check_dir_writable", lambda path: True)
+    rc = cli.main(["--debug", "doctor"])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "[debug] command=doctor" in err
+    assert "openrouter_key=" in err
+
+
 def test_doctor_bundle_redacts_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     log_dir = tmp_path / "logs"
     log_dir.mkdir(parents=True)
