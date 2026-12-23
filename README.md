@@ -71,7 +71,7 @@ uv run orp-gateway serve
 | :--- | :--- |
 | `orp-gateway setup` | One-command `gh`-style setup (`~/.config/orp-gateway/.env` + background OS daemon). |
 | `orp-gateway init` | Creates `.env`, generates `GATEWAY_API_KEY`, and initializes SQLite & log directories. |
-| `orp-gateway serve` | Starts the local gateway & Web UI strictly on loopback (`127.0.0.1` or `::1`). |
+| `orp-gateway serve` | Starts the local gateway & Web UI strictly on loopback (`127.0.0.1` or `::1`). Auto-loads `.env` into the process environment (no `uvicorn --env-file` needed). Pass `--debug` for verbose request/auth/config diagnostics (or `ORP_DEBUG=1`). |
 | `orp-gateway doctor` | Checks Python `>=3.11`, `.env`, port `4000`, and writable dirs (`--network` tests OpenRouter; `--bundle` exports sanitized JSON diagnostics). |
 | `orp-gateway spend` | Summarizes SQLite monthly spend, cached-token savings, and role/model breakdowns (`--live` syncs OpenRouter). |
 | `orp-gateway budget` | Views or adjusts monthly soft/hard USD budget caps (`--soft`, `--cap`) in `.env` and SQLite. |
