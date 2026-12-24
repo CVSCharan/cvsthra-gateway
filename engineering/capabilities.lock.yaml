@@ -1,0 +1,222 @@
+version: 1
+source:
+  repository: CVSCharan/ECC
+  upstream: affaan-m/ECC
+  revision: 88e768f5966094ce7ee163d205ce61c0a566ae31
+  license: MIT
+  attribution_file: engineering/LICENSE.ecc-mit
+policy:
+  auto_update: false
+  auto_execute_hooks: false
+  global_install: false
+  require_review: true
+capabilities:
+  - id: python-patterns
+    kind: skill
+    source_path: skills/python-patterns/SKILL.md
+    local_path: .agents/skills/python-patterns/SKILL.md
+    bytes: 16914
+    sha256: 103e0130dac33a49d26705fc5a2df804980fcab6a0138d65bc7f370a987d49f6
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: python-testing
+    kind: skill
+    source_path: skills/python-testing/SKILL.md
+    local_path: .agents/skills/python-testing/SKILL.md
+    bytes: 19552
+    sha256: 8f8c24020abbf953727c5995abce8aabeb28d2a593cbc39b7e5de36cf5002abd
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: backend-patterns
+    kind: skill
+    source_path: skills/backend-patterns/SKILL.md
+    local_path: .agents/skills/backend-patterns/SKILL.md
+    bytes: 13349
+    sha256: 9b983d0297a983110fdfda8dce55d19b750ca3e53ef155d75a3eff740d3874b8
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: api-design
+    kind: skill
+    source_path: skills/api-design/SKILL.md
+    local_path: .agents/skills/api-design/SKILL.md
+    bytes: 13224
+    sha256: 250e464413a13c0eb93cc73447b423df1f9aa8e4f80e5e68c41f895b2c33e352
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: security-review
+    kind: skill
+    source_path: skills/security-review/SKILL.md
+    local_path: .agents/skills/security-review/SKILL.md
+    bytes: 20736
+    sha256: b9e8fec532aee270df810f980eb9b9f5a929bd5c0150c2b907e363e316252903
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: database-migrations
+    kind: skill
+    source_path: skills/database-migrations/SKILL.md
+    local_path: .agents/skills/database-migrations/SKILL.md
+    bytes: 16232
+    sha256: 34c3735e759063f8a0c5c36a4974af7baf99c05b206c761a4e42e9584f5fb34f
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: tdd-workflow
+    kind: skill
+    source_path: skills/tdd-workflow/SKILL.md
+    local_path: .agents/skills/tdd-workflow/SKILL.md
+    bytes: 23492
+    sha256: 3fce3cbbb8d4568532a7cc9d62178674558b142ca0a6346e99deab334490f4da
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: verification-loop
+    kind: skill
+    source_path: skills/verification-loop/SKILL.md
+    local_path: .agents/skills/verification-loop/SKILL.md
+    bytes: 16501
+    sha256: cf417253fe0768476c8a8b6c984ca833932cbe67ed120a0e96890e89bd98d1eb
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: cost-aware-llm-pipeline
+    kind: skill
+    source_path: skills/cost-aware-llm-pipeline/SKILL.md
+    local_path: .agents/skills/cost-aware-llm-pipeline/SKILL.md
+    bytes: 5992
+    sha256: 2d6c19c2d21a473db8720c4f723f17d265eeec48f84614f0169be2df2fbe28ff
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: context-budget
+    kind: skill
+    source_path: skills/context-budget/SKILL.md
+    local_path: .agents/skills/context-budget/SKILL.md
+    bytes: 6225
+    sha256: 793d51ac6639a466213800c228189a48b102c88d7cfb5b0651baa3480a577206
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: planner
+    kind: agent
+    source_path: agents/planner.md
+    local_path: .claude/agents/planner.md
+    bytes: 8055
+    sha256: 63aba865206bac9cb5887542fb01b97656e7701faff98e091aa77057ba9860bc
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: architect
+    kind: agent
+    source_path: agents/architect.md
+    local_path: .claude/agents/architect.md
+    bytes: 7276
+    sha256: 6b8e1e8bd274995f3949691731f4334820c061d3054eaea3be2ce163386d1f24
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: code-reviewer
+    kind: agent
+    source_path: agents/code-reviewer.md
+    local_path: .claude/agents/code-reviewer.md
+    bytes: 14207
+    sha256: 44c95e34a7fc3d8ced185048c5c0007fa169fabdc442ca896787d003891dfca6
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: security-reviewer
+    kind: agent
+    source_path: agents/security-reviewer.md
+    local_path: .claude/agents/security-reviewer.md
+    bytes: 6581
+    sha256: 285c033ab314238631bb3c7c5d30c7613d41ca09efe241c693cedfb9a018f290
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: tdd-guide
+    kind: agent
+    source_path: agents/tdd-guide.md
+    local_path: .claude/agents/tdd-guide.md
+    bytes: 3865
+    sha256: 979afbb40c42bfdd02fc308c130d7e257f5d6dd5f6531ef2562644862f6b7771
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: build-error-resolver
+    kind: agent
+    source_path: agents/build-error-resolver.md
+    local_path: .claude/agents/build-error-resolver.md
+    bytes: 4749
+    sha256: acc9e14df59dd28d00f966b3a6cf0d9aeeda7e8a9ab7f1bc442466c0219c35ec
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: database-reviewer
+    kind: agent
+    source_path: agents/database-reviewer.md
+    local_path: .claude/agents/database-reviewer.md
+    bytes: 5314
+    sha256: 945c107dea01ca74e3e9bc3a5841e79e744673e8f14697e88cf1cfd9c01a1cc5
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: refactor-cleaner
+    kind: agent
+    source_path: agents/refactor-cleaner.md
+    local_path: .claude/agents/refactor-cleaner.md
+    bytes: 3686
+    sha256: 13704c3aee163bcbf6bcbf7a7933630a70d6c312ff3ee5a29bff63b8800484cc
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
+  - id: doc-updater
+    kind: agent
+    source_path: agents/doc-updater.md
+    local_path: .claude/agents/doc-updater.md
+    bytes: 4376
+    sha256: 5018d3a0bf740d2263fd4b7a92412d53a62d4be151a71221d6549cacba62d72c
+    license: MIT
+    permissions: read-only
+    status: reviewed
+    execution: advisory
+    activation: on-demand
