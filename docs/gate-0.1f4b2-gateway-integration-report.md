@@ -1,38 +1,36 @@
 # Gate 0.1F.4B.2 — Controlled Gateway Source Integration Report
 
-- **Status:** `COMPLETE — GATEWAY MAIN GREEN · CLOUD HELD`
+- **Status:** `COMPLETE — GATEWAY INTEGRATED · DOCUMENTATION CLOSURE READY`
 - **PR:** https://github.com/CVSCharan/orp-gateway/pull/32
-- **Merged At:** `2026-12-24T21:12:07Z`
-- **Merge Strategy:** Standard merge commit (`--merge`)
+- **Merged At:** `2026-12-24T21:12:07Z` (`--merge`)
 - **Pre-Merge `main` SHA:** `e6e5fc762d26565842d9613f83feb5adcedb7969`
-- **Compatibility Branch HEAD (`feat/gate-0.1f1-local-compat`):** `961c8d7e6c8d3e22f0f4ca3c687b028817f26b34`
-- **Merge Commit SHA (`main`):** `619df1b746d4322421061507dd8b626f108e5d93`
+- **PR #32 HEAD SHA:** `961c8d7e6c8d3e22f0f4ca3c687b028817f26b34`
+- **Merged `main` SHA:** `619df1b746d4322421061507dd8b626f108e5d93`
 
 ---
 
-## 1. Post-Merge CI & Local Verification (Observed)
-- **Remote `CI` Run on `main` (`619df1b`):** https://github.com/CVSCharan/orp-gateway/actions/runs/51667836511 (`completed` / `success`)
-  - `secret-scan` (`gitleaks`): `success`
-  - `test (ubuntu-latest)`: `success`
-  - `test (macos-latest)`: `success`
-  - `test (windows-latest)`: `success`
-  - `web-build`: `success`
-- **Local Verification on `main` @ `619df1b`:**
-  - `ruff check src tests` & `ruff format --check src tests`: clean (`63` files)
-  - `uv run pytest tests -q`: **`170 passed` (0 failed)**
-  - `web`: `oxlint` `0` warnings / `0` errors; Vitest **`12 passed` (0 failed)**
-  - `uv build --wheel --sdist`: built `orp_gateway-0.7.2.tar.gz` and `orp_gateway-0.7.2-py3-none-any.whl`
-  - `gitleaks detect --log-opts="e6e5fc7..HEAD"`: `2` commits scanned, **no leaks found**
+## 1. Evidence Matrix (Verification Scope Distinguished)
 
-## 2. Cloud Production Isolation (Verified Read-Only)
-- `CVSCharan/orp-cloud` PR #12 remains **`OPEN` / `isDraft: true`** @ `1e5fb78d5272fddd7575fdf9a16dd771c59b1ce5` (unmerged).
-- `orp-cloud` `origin/main` remains untouched at `d63e01ea5522c3aa9255889b04e7d8f3287a2afa`.
-- `https://orp.charan-cvs.dev/` returns HTTP `200`; zero Cloud deployments or Neon migrations triggered.
+| Surface | Status Category | Observed Evidence |
+| :--- | :--- | :--- |
+| **Remote `CI` on `main` (`619df1b`)** | **Verified on merged `main`** | Run [`51667836511`](https://github.com/CVSCharan/orp-gateway/actions/runs/51667836511): **5/5 `success`** (`secret-scan`, `test (ubuntu-latest)`, `test (macos-latest)`, `test (windows-latest)`, `web-build`) |
+| **Local Python & Web Suites + Build** | **Verified on merged `main`** | `170/170` pytest, `12/12` Vitest, `ruff check`/`format --check` clean (63 files), `uv build --wheel --sdist` (`0.7.2`), `gitleaks` (`0` leaks) |
+| **Installed CLI Aliases (`orp-gateway`, `cvsthra-gateway`, `cvsthra`)** | **Verified on merged `main`** | Merged `619df1b` wheel installed in `/tmp/cvsthra-merged-venv`; all 3 executables returned `orp-gateway 0.7.2` |
+| **MCP Aliases (`cvsthra_*`/`orp_*`) & Dual `X-Cvsthra-*`/`X-Orp-*` Headers** | **Verified on merged `main`** | Covered by `tests/test_rebrand_compat.py` inside `170/170` pytest on `619df1b` |
+| **`platformdirs` & `launchd` Conflict Prevention** | **Verified on merged `main`** | Covered by `tests/test_rebrand_compat.py` inside `170/170` pytest on `619df1b` |
+| **`main ↔ 0.1F` Package Upgrade / Downgrade** | **Verified on equivalent commit (`961c8d7`)** | Code/wheel identical to `619df1b`: `e6e5fc7` → `961c8d7` (`--force-reinstall`) → `e6e5fc7` in `/tmp/cvsthra-upg-venv2` (`orp-gateway 0.7.2`) |
+| **SQLite `PRAGMA integrity_check` & Credential Usability** | **Verified on equivalent commit (`961c8d7`)** | `PRAGMA integrity_check == "ok"`, `requests: 1`, `chat_messages: 1`, `resolve_custom_target` returned `"sk-fixture-123456"` without rotation |
+| **Offline Gateway UI & Local `.woff2` Fonts** | **Verified on equivalent commit (`961c8d7`)** | `src/ui/dist/` unchanged in `619df1b`: non-loopback requests aborted, rendered `CVSTHRA Gateway — Local AI Gateway` (`40578` bytes, `12` `.woff2` assets) |
+| **`https://orp.charan-cvs.dev/` HTTP `200`** | **Reachability check only** | HTTP `200` observed (`orp-cloud` `origin/main` @ `d63e01e`, PR #12 unmerged @ `1e5fb78`); not proof of full DB/auth health |
+| **Live `launchd` Swap / Trademark Portals** | **Not verified** | Personal live service untouched; official trademark portals require manual query |
+| **Live Cloud ↔ Gateway Synchronization** | **Not applicable** | Deferred to Phase 1A (`@cvsthra/contracts`) |
 
-## 3. Release, Publication & Rollback
-- **Publication Status:** Zero PyPI/npm packages, container images, or GitHub release tags created (`release.yml` requires `refs/tags/v*`). Existing ORP users continue running without reinstalling, rotating credentials, or migrating local SQLite data.
+---
+
+## 2. Ecosystem Release Status & Rollback
+- **Gateway compatibility source integration:** `COMPLETE` (`619df1b`)
+- **Gateway public package release:** `HOLD` (version remains `0.7.2`; unpublished)
+- **Cloud compatibility integration (PR #12):** `HOLD` (Draft @ `1e5fb78`)
+- **Trademark clearance:** `PENDING` ([`brand-clearance-worksheet.md`](./brand-clearance-worksheet.md))
+- **Registry ownership:** `UNVERIFIED` · **Public rebranding:** `NOT AUTHORIZED` · **Phase 1A:** awaiting separate authorization
 - **Rollback:** `git revert -m 1 619df1b746d4322421061507dd8b626f108e5d93` via PR against `main`.
-
-## 4. Remaining Risks & Next Gate
-- **Remaining Risks:** Official IP India / WIPO / USPTO / EUIPO trademark portal checks remain pending; Docker Hub `cvsthra` namespace returned `200`; Cloud PR #12 still triggers Vercel + Render (`autoDeploy: true`) on merge.
-- **Recommendation:** **GO** to merge this doc PR and proceed only when manual trademark clearance (or Cloud deploy isolation) is ready for **`orp-cloud` PR #12** (`0.1F.4B.2 — Cloud`).
