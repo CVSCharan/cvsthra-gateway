@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -193,3 +194,28 @@ def load_env_into_environ(env_path: Path | None = None) -> None:
         resolved = resolve_compat_env(new_k, old_k)
         if resolved is not None:
             os.environ[old_k] = resolved
+
+
+DEFAULT_GATEWAY_API_KEY = "local-dev-key-change-me"
+
+
+def ensure_gateway_api_key(data_dir: Path, configured_key: str) -> str:
+    """Return configured gateway key, or provision a 0600 per-install cvsthra_gw_ token."""
+    trimmed = configured_key.strip()
+    if trimmed and trimmed != DEFAULT_GATEWAY_API_KEY:
+        return trimmed
+
+    token_path = data_dir / ".gateway_token"
+    if token_path.exists():
+        existing = token_path.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    token = f"cvsthra_gw_{secrets.token_urlsafe(32)}"
+    token_path.write_text(f"{token}\n", encoding="utf-8")
+    try:
+        os.chmod(token_path, 0o600)
+    except OSError:
+        pass
+    return token
