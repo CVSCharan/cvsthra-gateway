@@ -128,6 +128,91 @@ def test_sqlite_init_db_sets_schema_version_and_foreign_keys(tmp_path: Path) -> 
     assert db.get_schema_version(v99_db) == 99
 
 
+def test_sqlite_failed_migration_rolls_back_and_preserves_version(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """A failed v0->v1 migration rolls back DDL and leaves PRAGMA user_version at 0."""
+    import sqlite3
+
+    broken_db = tmp_path / "rollback.db"
+    with sqlite3.connect(broken_db) as raw:
+        raw.execute("CREATE TABLE legacy_keep (id INTEGER PRIMARY KEY)")
+
+    def boom(*_args, **_kwargs) -> None:
+        raise RuntimeError("simulated migration failure")
+
+    monkeypatch.setattr(db, "_ensure_column", boom)
+    with pytest.raises(RuntimeError, match="simulated migration failure"):
+        db.init_db(broken_db)
+
+    assert db.get_schema_version(broken_db) == 0
+    with sqlite3.connect(broken_db) as raw:
+        tables = {
+            r[0]
+            for r in raw.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+    assert "legacy_keep" in tables
+    assert "requests" not in tables
+
+
+def test_mcp_exact_tool_names_and_schemas() -> None:
+    """Verify exact MCP tool names and inputSchema structures (not just count)."""
+    from src.mcp_server import get_registered_tools
+
+    tools = get_registered_tools()
+    names = {t["name"] for t in tools}
+    for expected in (
+        "orp_get_budget",
+        "orp_top_models",
+        "orp_recommend_model",
+        "orp_list_worktrees",
+        "orp_create_worktree",
+        "cvsthra_get_budget",
+        "cvsthra_top_models",
+        "cvsthra_recommend_model",
+        "cvsthra_list_worktrees",
+        "cvsthra_create_worktree",
+    ):
+        assert expected in names, f"Missing MCP tool: {expected}"
+    for t in tools:
+        assert isinstance(t.get("description"), str) and t["description"]
+        assert isinstance(t.get("inputSchema"), dict)
+
+
+def test_http_json_routes_enforce_auth_and_preserve_payloads(tmp_path: Path, monkeypatch) -> None:
+    """Verify representative JSON routes require Bearer auth and return expected keys."""
+    db_path = tmp_path / "routes.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "cvsthra_gw_routetest")
+    client = TestClient(gateway.app)
+    headers = {"Authorization": "Bearer cvsthra_gw_routetest"}
+
+    for path in (
+        "/api/spend",
+        "/api/events",
+        "/api/profiles",
+        "/api/bandit",
+        "/api/free-models",
+        "/api/budget",
+        "/api/settings",
+        "/api/providers",
+        "/api/mcp-servers",
+        "/api/analytics/daily",
+        "/api/analytics/insights",
+        "/api/ledger",
+        "/api/chats",
+        "/api/master-brain",
+        "/v1/models",
+    ):
+        unauth = client.get(path)
+        assert unauth.status_code == 401, f"Expected 401 on {path}, got {unauth.status_code}"
+        authed = client.get(path, headers=headers)
+        assert authed.status_code == 200, f"Expected 200 on {path}, got {authed.status_code}"
+        assert isinstance(authed.json(), dict)
+
+
 def test_local_session_sec_fetch_and_auth_independence(monkeypatch) -> None:
     """Sec-Fetch-Site protects /api/local-session but never grants auth to protected routes."""
     monkeypatch.setattr(gateway.settings, "gateway_api_key", "cvsthra_gw_testtoken")

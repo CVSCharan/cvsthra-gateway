@@ -149,9 +149,20 @@ def get_schema_version(db_path: Path) -> int:
         return int(row[0]) if row is not None else 0
 
 
+def _apply_v1_schema(conn: sqlite3.Connection) -> None:
+    """Execute v1 DDL statements inside the caller's active transaction."""
+    for raw_stmt in _SCHEMA_SQL.split(";"):
+        stmt = raw_stmt.strip()
+        if stmt:
+            conn.execute(stmt)
+    _ensure_column(conn, "requests", "generation_id", "TEXT")
+    conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+
+
 def init_db(db_path: Path) -> None:
-    """Read schema version before mutation, reject newer DBs, and apply v1 migration."""
-    with get_connection(db_path) as conn:
+    """Read schema version before mutation, reject newer DBs, and apply v1 transactionally."""
+    conn = get_connection(db_path)
+    try:
         version_row = conn.execute("PRAGMA user_version").fetchone()
         version = int(version_row[0]) if version_row is not None else 0
         if version > CURRENT_SCHEMA_VERSION:
@@ -161,9 +172,15 @@ def init_db(db_path: Path) -> None:
             )
         if version == CURRENT_SCHEMA_VERSION:
             return
-        conn.executescript(_SCHEMA_SQL)
-        _ensure_column(conn, "requests", "generation_id", "TEXT")
-        conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _apply_v1_schema(conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    finally:
+        conn.close()
 
 
 def get_month_spend(
