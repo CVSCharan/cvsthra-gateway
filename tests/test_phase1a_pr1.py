@@ -186,6 +186,11 @@ def test_http_json_routes_enforce_auth_and_preserve_payloads(tmp_path: Path, mon
     db.init_db(db_path)
     monkeypatch.setattr(gateway.settings, "db_path", db_path)
     monkeypatch.setattr(gateway.settings, "gateway_api_key", "cvsthra_gw_routetest")
+    monkeypatch.setattr(
+        gateway.app.state,
+        "sync_transport",
+        httpx.MockTransport(lambda _req: httpx.Response(200, json={"data": []})),
+    )
     client = TestClient(gateway.app)
     headers = {"Authorization": "Bearer cvsthra_gw_routetest"}
 
