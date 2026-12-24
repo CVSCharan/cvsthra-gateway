@@ -78,10 +78,54 @@ def test_cors_allows_loopback_and_tauri_and_blocks_hostile_origins() -> None:
 
 
 def test_dns_rebinding_host_header_rejected() -> None:
-    """Requests with non-loopback Host headers are rejected with 403."""
+    """Requests with non-loopback/malformed Host headers are rejected; IPv6 [::1] allowed."""
     client = TestClient(gateway.app)
-    res = client.get("/health", headers={"Host": "evil.example:4000"})
-    assert res.status_code == 403
+    for bad_host in ("evil.example:4000", "127.0.0.1:4000@evil.com", "localhost.evil.com"):
+        res = client.get("/health", headers={"Host": bad_host})
+        assert res.status_code == 403
+
+    ipv6_ok = client.get("/health", headers={"Host": "[::1]:4000"})
+    assert ipv6_ok.status_code == 200
+
+
+def test_ensure_gateway_api_key_rejects_non_regular_file(tmp_path: Path) -> None:
+    """A directory at .gateway_token must be rejected."""
+    (tmp_path / ".gateway_token").mkdir()
+    with pytest.raises((ValueError, IsADirectoryError, OSError)):
+        ensure_gateway_api_key(tmp_path, "")
+
+
+def test_sqlite_init_db_sets_schema_version_and_foreign_keys(tmp_path: Path) -> None:
+    """init_db initializes PRAGMA user_version=1, upgrades v0 safely, and rejects newer DBs."""
+    import sqlite3
+
+    # 1. Fresh DB -> v1
+    db_path = tmp_path / "gateway.db"
+    db.init_db(db_path)
+    assert db.get_schema_version(db_path) == db.CURRENT_SCHEMA_VERSION
+    with db.get_connection(db_path) as conn:
+        fk = conn.execute("PRAGMA foreign_keys").fetchone()
+        assert fk is not None and int(fk[0]) == 1
+
+    # 2. Existing v0 DB with data upgrades cleanly to v1
+    v0_db = tmp_path / "v0.db"
+    with sqlite3.connect(v0_db) as raw:
+        raw.execute(
+            "CREATE TABLE budget_state (month TEXT PRIMARY KEY, spent_usd REAL, "
+            "soft_alert_usd REAL, hard_cap_usd REAL, updated_at TEXT)"
+        )
+        raw.execute("INSERT INTO budget_state VALUES ('2026-12', 1.25, 10.0, 15.0, 'now')")
+    db.init_db(v0_db)
+    assert db.get_schema_version(v0_db) == 1
+    assert db.get_month_spend(v0_db, month="2026-12") == 1.25
+
+    # 3. Newer unsupported v99 DB is rejected without mutation
+    v99_db = tmp_path / "v99.db"
+    with sqlite3.connect(v99_db) as raw:
+        raw.execute("PRAGMA user_version = 99")
+    with pytest.raises(RuntimeError, match="Unsupported database schema version 99"):
+        db.init_db(v99_db)
+    assert db.get_schema_version(v99_db) == 99
 
 
 def test_local_session_sec_fetch_and_auth_independence(monkeypatch) -> None:
@@ -99,16 +143,6 @@ def test_local_session_sec_fetch_and_auth_independence(monkeypatch) -> None:
 
     unauth_spend = client.get("/api/spend", headers={"Sec-Fetch-Site": "same-origin"})
     assert unauth_spend.status_code == 401
-
-
-def test_sqlite_init_db_sets_schema_version_and_foreign_keys(tmp_path: Path) -> None:
-    """init_db initializes PRAGMA user_version=1 and preserves existing data."""
-    db_path = tmp_path / "gateway.db"
-    db.init_db(db_path)
-    assert db.get_schema_version(db_path) == db.CURRENT_SCHEMA_VERSION
-    with db.get_connection(db_path) as conn:
-        fk = conn.execute("PRAGMA foreign_keys").fetchone()
-        assert fk is not None and int(fk[0]) == 1
 
 
 def test_streaming_chat_completions_preserved(tmp_path: Path, monkeypatch) -> None:

@@ -7,6 +7,7 @@ import hmac
 import io
 import json
 import logging
+import re
 import time
 import uuid
 from collections import defaultdict, deque
@@ -134,6 +135,9 @@ def _rate_limited(path: str) -> bool:
     return path in _RATE_LIMITED_PATHS or path.startswith(_RATE_LIMITED_PREFIX)
 
 
+_LOOPBACK_HOST_RE = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\]|::1|testserver)(:\d{1,5})?$")
+
+
 @app.middleware("http")
 async def _hardening_middleware(request: Request, call_next: Any) -> Response:
     """Enforce Host rebinding guard, payload size cap, RPM rate limit, and security headers."""
@@ -141,17 +145,11 @@ async def _hardening_middleware(request: Request, call_next: Any) -> Response:
     path = request.url.path
 
     host_header = (request.headers.get("host") or "").strip().lower()
-    if host_header:
-        hostname = (
-            host_header.rsplit(":", 1)[0]
-            if not host_header.startswith("[")
-            else host_header.split("]", 1)[0] + "]"
+    if host_header and not _LOOPBACK_HOST_RE.fullmatch(host_header):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Invalid Host header (loopback access only)"},
         )
-        if hostname not in {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}:
-            return JSONResponse(
-                status_code=403,
-                content={"detail": "Invalid Host header (loopback access only)"},
-            )
 
     if request.method in {"POST", "PUT", "PATCH"}:
         cl = request.headers.get("content-length")

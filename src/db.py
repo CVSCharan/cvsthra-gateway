@@ -150,14 +150,20 @@ def get_schema_version(db_path: Path) -> int:
 
 
 def init_db(db_path: Path) -> None:
-    """Create all FinOps and chat tables and apply versioned SQLite migrations."""
+    """Read schema version before mutation, reject newer DBs, and apply v1 migration."""
     with get_connection(db_path) as conn:
-        conn.executescript(_SCHEMA_SQL)
-        _ensure_column(conn, "requests", "generation_id", "TEXT")
         version_row = conn.execute("PRAGMA user_version").fetchone()
         version = int(version_row[0]) if version_row is not None else 0
-        if version < CURRENT_SCHEMA_VERSION:
-            conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+        if version > CURRENT_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Unsupported database schema version {version} > {CURRENT_SCHEMA_VERSION}; "
+                f"upgrade orp-gateway before opening {db_path}"
+            )
+        if version == CURRENT_SCHEMA_VERSION:
+            return
+        conn.executescript(_SCHEMA_SQL)
+        _ensure_column(conn, "requests", "generation_id", "TEXT")
+        conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
 
 def get_month_spend(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -200,20 +201,32 @@ DEFAULT_GATEWAY_API_KEY = "local-dev-key-change-me"
 
 
 def _read_regular_token_file(token_path: Path) -> str:
-    """Read token_path safely without following symlinks."""
+    """Read token_path safely without following symlinks and requiring a regular file."""
     if token_path.is_symlink():
         raise ValueError(f"Refusing to read symlinked gateway token path: {token_path}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(token_path, flags)
     try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing non-regular gateway token file: {token_path}")
         with os.fdopen(fd, "r", encoding="utf-8") as fh:
             return fh.read().strip()
     except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
         raise
 
 
 def ensure_gateway_api_key(data_dir: Path, configured_key: str) -> str:
-    """Return configured gateway key, or atomically provision a 0600 cvsthra_gw_ token."""
+    """Return configured gateway key, or atomically provision a 0600 cvsthra_gw_ token.
+
+    On POSIX, writes to a unique 0600 temp file, flushes/fsyncs, and uses atomic
+    os.link() so concurrent processes never observe an empty or partial token.
+    On Windows, falls back to O_CREAT | O_EXCL (DACL inheritance applies).
+    """
     trimmed = configured_key.strip()
     if trimmed and trimmed != DEFAULT_GATEWAY_API_KEY:
         return trimmed
@@ -228,7 +241,32 @@ def ensure_gateway_api_key(data_dir: Path, configured_key: str) -> str:
 
     data_dir.mkdir(parents=True, exist_ok=True)
     token = f"cvsthra_gw_{secrets.token_urlsafe(32)}"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+
+    if os.name == "posix":
+        tmp_path = data_dir / f".gateway_token.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(tmp_path, flags, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(f"{token}\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp_path, 0o600)
+            try:
+                os.link(tmp_path, token_path)
+                return token
+            except FileExistsError:
+                existing = _read_regular_token_file(token_path)
+                if existing:
+                    return existing
+                raise
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     try:
         fd = os.open(token_path, flags, 0o600)
     except FileExistsError:
@@ -236,12 +274,7 @@ def ensure_gateway_api_key(data_dir: Path, configured_key: str) -> str:
         if existing:
             return existing
         raise
-
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(f"{token}\n")
-        if os.name == "posix":
-            os.chmod(token_path, 0o600)
-    except Exception:
-        raise
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(f"{token}\n")
+        fh.flush()
     return token
