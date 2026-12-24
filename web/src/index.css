@@ -1,10 +1,11 @@
 @import "tailwindcss";
+@import "./styles/cvsthra-tokens.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
-  --font-sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --color-background: var(--background);
   --color-sidebar: var(--sidebar);
   --color-elevated: var(--elevated);
@@ -42,38 +43,38 @@
   --card-foreground: oklch(0.16 0.01 250);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.16 0.01 250);
-  --primary: oklch(0.505 0.14 162);
-  --primary-foreground: oklch(0.99 0 0);
+  --primary: #4f46e5;
+  --primary-foreground: #fafafa;
   --secondary: oklch(0.945 0.006 240);
   --secondary-foreground: oklch(0.22 0.01 250);
   --muted: oklch(0.945 0.006 240);
   --muted-foreground: oklch(0.47 0.014 250);
-  --accent: oklch(0.94 0.012 162);
-  --accent-foreground: oklch(0.2 0.02 162);
+  --accent: rgba(79, 70, 229, 0.12);
+  --accent-foreground: #312e81;
   --destructive: oklch(0.56 0.22 25);
   --destructive-foreground: oklch(0.99 0 0);
   --border: oklch(0.895 0.008 240);
   --input: oklch(0.88 0.008 240);
-  --ring: oklch(0.55 0.14 162);
+  --ring: #6366f1;
 }
 
 .dark {
-  --background: oklch(0.115 0.008 245);
-  --sidebar: oklch(0.092 0.008 245);
-  --elevated: oklch(0.195 0.01 245);
-  --foreground: oklch(0.965 0.004 245);
-  --card: oklch(0.158 0.009 245);
-  --card-foreground: oklch(0.965 0.004 245);
-  --popover: oklch(0.175 0.01 245);
-  --popover-foreground: oklch(0.965 0.004 245);
-  --primary: oklch(0.69 0.15 162);
-  --primary-foreground: oklch(0.13 0.025 162);
+  --background: #09090b;
+  --sidebar: #0c0c0f;
+  --elevated: #18181b;
+  --foreground: #fafafa;
+  --card: #121216;
+  --card-foreground: #fafafa;
+  --popover: #18181b;
+  --popover-foreground: #fafafa;
+  --primary: #6366f1;
+  --primary-foreground: #fafafa;
   --secondary: oklch(0.215 0.01 245);
   --secondary-foreground: oklch(0.96 0.004 245);
-  --muted: oklch(0.205 0.009 245);
-  --muted-foreground: oklch(0.68 0.014 245);
-  --accent: oklch(0.23 0.018 162);
-  --accent-foreground: oklch(0.96 0.005 162);
+  --muted: #18181b;
+  --muted-foreground: #a1a1aa;
+  --accent: rgba(99, 102, 241, 0.16);
+  --accent-foreground: #e0e7ff;
   --destructive: oklch(0.64 0.21 25);
   --destructive-foreground: oklch(0.99 0 0);
   --border: oklch(1 0 0 / 10%);

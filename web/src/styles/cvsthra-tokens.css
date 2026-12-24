@@ -1,0 +1,10 @@
+/* CVSTHRA Shared Design Tokens — Generated from brand/tokens/ */
+:root {
+  --cvsthra-obsidian: #09090b;
+  --cvsthra-graphite: #18181b;
+  --cvsthra-zinc: #71717a;
+  --cvsthra-indigo: #6366f1;
+  --cvsthra-porcelain: #fafafa;
+  --cvsthra-font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+  --cvsthra-font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}

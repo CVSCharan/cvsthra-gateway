@@ -21,6 +21,8 @@ Repository = "https://github.com/CVSCharan/orp-gateway"
 Changelog = "https://github.com/CVSCharan/orp-gateway/blob/main/CHANGELOG.md"
 
 [project.scripts]
+cvsthra = "src.cli:main"
+cvsthra-gateway = "src.cli:main"
 orp-gateway = "src.cli:main"
 
 [project.optional-dependencies]

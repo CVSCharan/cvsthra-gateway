@@ -26,7 +26,7 @@ def _request(method: str, path: str, **kwargs) -> httpx.Response:
 def test_web_ui_serves_html() -> None:
     resp = _request("GET", "/")
     assert resp.status_code == 200
-    assert "ORP Gateway" in resp.text
+    assert "CVSTHRA Gateway" in resp.text
     assert resp.headers.get("x-content-type-options") == "nosniff"
     assert resp.headers.get("x-frame-options") == "DENY"
     assert "default-src 'self'" in resp.headers.get("content-security-policy", "")

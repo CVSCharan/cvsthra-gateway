@@ -39,6 +39,7 @@ from src import (
     smoke_test,
     sync_models,
 )
+from src.compat import resolve_compat_header, set_dual_compat_header
 from src.config import (
     BASE_DIR,
     ProfileConfig,
@@ -361,10 +362,16 @@ def _extract_tags(request: Request, body: dict[str, Any]) -> dict[str, str | Non
     """Extract FinOps attribution tags from headers or optional payload metadata."""
     meta = body.get("metadata") if isinstance(body.get("metadata"), dict) else {}
     return {
-        "session_id": request.headers.get("x-orp-session-id") or meta.get("session_id"),
-        "task_id": request.headers.get("x-orp-task-id") or meta.get("task_id"),
-        "repo": request.headers.get("x-orp-repo") or meta.get("repo"),
-        "mode": request.headers.get("x-orp-mode") or meta.get("mode"),
+        "session_id": resolve_compat_header(
+            request.headers, "x-cvsthra-session-id", "x-orp-session-id"
+        )
+        or meta.get("session_id"),
+        "task_id": resolve_compat_header(request.headers, "x-cvsthra-task-id", "x-orp-task-id")
+        or meta.get("task_id"),
+        "repo": resolve_compat_header(request.headers, "x-cvsthra-repo", "x-orp-repo")
+        or meta.get("repo"),
+        "mode": resolve_compat_header(request.headers, "x-cvsthra-mode", "x-orp-mode")
+        or meta.get("mode"),
     }
 
 
@@ -1479,10 +1486,12 @@ async def _forward_to_ollama(
         status=resp.status_code,
         tags=tags,
     )
+    ollama_headers = {"X-Request-Id": req_id}
+    set_dual_compat_header(ollama_headers, "Provider", "ollama-local")
     return JSONResponse(
         status_code=resp.status_code,
         content=data,
-        headers={"X-Request-Id": req_id, "X-Orp-Provider": "ollama-local"},
+        headers=ollama_headers,
     )
 
 
@@ -1796,9 +1805,9 @@ async def _dispatch_chat_completion(
         )
         resp_headers: dict[str, str] = {"X-Request-Id": req_id}
         if loop_action_header:
-            resp_headers["X-Orp-Loop-Action"] = loop_action_header
+            set_dual_compat_header(resp_headers, "Loop-Action", loop_action_header)
         if redacted_count > 0:
-            resp_headers["X-Orp-Secrets-Redacted"] = str(redacted_count)
+            set_dual_compat_header(resp_headers, "Secrets-Redacted", str(redacted_count))
         return JSONResponse(status_code=resp.status_code, content=data, headers=resp_headers)
 
     async def stream_openrouter() -> AsyncIterator[bytes]:
@@ -1887,9 +1896,9 @@ async def _dispatch_chat_completion(
 
     resp_headers: dict[str, str] = {"X-Request-Id": req_id}
     if loop_action_header:
-        resp_headers["X-Orp-Loop-Action"] = loop_action_header
+        set_dual_compat_header(resp_headers, "Loop-Action", loop_action_header)
     if redacted_count > 0:
-        resp_headers["X-Orp-Secrets-Redacted"] = str(redacted_count)
+        set_dual_compat_header(resp_headers, "Secrets-Redacted", str(redacted_count))
     return StreamingResponse(
         stream_openrouter(), media_type="text/event-stream", headers=resp_headers
     )

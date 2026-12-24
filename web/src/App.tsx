@@ -226,7 +226,7 @@ function GatewayShell() {
             <div className="flex items-center gap-2.5">
               <OrpLogo className="h-7 w-7 shrink-0" />
               <div>
-                <div className="text-sm font-semibold tracking-tight">ORP Gateway</div>
+                <div className="text-sm font-semibold tracking-tight">cvsthra gateway</div>
                 <div className="text-[10px] font-mono text-muted-foreground">127.0.0.1:4000</div>
               </div>
             </div>

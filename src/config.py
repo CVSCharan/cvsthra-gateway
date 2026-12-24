@@ -11,18 +11,28 @@ from platformdirs import user_data_path, user_log_path
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from src.compat import preserve_app_dir, resolve_compat_env
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_PROFILES_PATH = BASE_DIR / "config" / "profiles.yaml"
 
 
 def default_data_dir() -> Path:
-    """Return OS-appropriate application data directory."""
-    return user_data_path(appname="orp-gateway", ensure_exists=False)
+    """Return OS-appropriate application data directory, preserving legacy installs."""
+    return preserve_app_dir(
+        "cvsthra-gateway",
+        "orp-gateway",
+        lambda app: user_data_path(appname=app, ensure_exists=False),
+    )
 
 
 def default_log_dir() -> Path:
-    """Return OS-appropriate application log directory."""
-    return user_log_path(appname="orp-gateway", ensure_exists=False)
+    """Return OS-appropriate application log directory, preserving legacy installs."""
+    return preserve_app_dir(
+        "cvsthra-gateway",
+        "orp-gateway",
+        lambda app: user_log_path(appname=app, ensure_exists=False),
+    )
 
 
 def default_usage_log_path() -> Path:
@@ -174,3 +184,12 @@ def load_env_into_environ(env_path: Path | None = None) -> None:
             val = val[1:-1]
         if key:
             os.environ.setdefault(key, val)
+    for new_k, old_k in (
+        ("CVSTHRA_GATEWAY_API_KEY", "GATEWAY_API_KEY"),
+        ("CVSTHRA_DEBUG", "ORP_DEBUG"),
+        ("CVSTHRA_OTEL_ENABLED", "ORP_OTEL_ENABLED"),
+        ("CVSTHRA_OTEL_SERVICE_NAME", "ORP_OTEL_SERVICE_NAME"),
+    ):
+        resolved = resolve_compat_env(new_k, old_k)
+        if resolved is not None:
+            os.environ[old_k] = resolved

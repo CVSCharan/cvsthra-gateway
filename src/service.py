@@ -7,12 +7,34 @@ import plistlib
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 from xml.sax.saxutils import escape
 
 from src.config import BASE_DIR
 
 SERVICE_NAME = "orp-gateway"
 MACOS_LABEL = "com.orp-gateway.gateway"
+LEGACY_MACOS_LABEL = "com.orp-gateway.gateway"
+CVSTHRA_MACOS_LABEL = "com.cvsthra.gateway"
+
+
+def stop_conflicting_services(
+    *,
+    platform_name: str | None = None,
+    home_dir: Path | None = None,
+    runner: Any = subprocess.run,
+) -> list[str]:
+    """Prevent duplicate Gateway services by unloading conflicting legacy launchd/systemd units."""
+    plat = platform_name or sys.platform
+    stopped: list[str] = []
+    if plat == "darwin":
+        agents_dir = (home_dir or Path.home()) / "Library" / "LaunchAgents"
+        for label in (LEGACY_MACOS_LABEL, CVSTHRA_MACOS_LABEL):
+            plist = agents_dir / f"{label}.plist"
+            if plist.exists():
+                runner(["launchctl", "unload", "-w", str(plist)], check=False)
+                stopped.append(label)
+    return stopped
 
 
 def render_linux_systemd_unit(python_exe: Path, workdir: Path) -> str:
@@ -112,6 +134,7 @@ def install_service(
     if plat.startswith("win"):
         content_text = render_windows_task_xml(py, wd)
         if not dry_run:
+            stop_conflicting_services(platform_name=plat, home_dir=home_dir)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(content_text, encoding="utf-16")
             subprocess.run(
@@ -124,6 +147,7 @@ def install_service(
         log_dir = (home_dir or Path.home()) / "Library" / "Logs" / "orp-gateway"
         content_bytes = render_macos_launchd_plist(py, wd, log_dir)
         if not dry_run:
+            stop_conflicting_services(platform_name=plat, home_dir=home_dir)
             dest.parent.mkdir(parents=True, exist_ok=True)
             log_dir.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(content_bytes)
