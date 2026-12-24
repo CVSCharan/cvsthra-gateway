@@ -1,0 +1,32 @@
+version: 1
+repository: orp-gateway
+canonical_skills_dir: .agents/skills
+advisory_agents_dir: .claude/agents
+harnesses:
+  antigravity: { skills: .agents/skills, rules: .agents/rules, hooks: disabled }
+  codex: { instructions: AGENTS.md, skills: .agents/skills }
+  claude_code: { instructions: CLAUDE.md, agents: .claude/agents, skills_ref: .agents/skills }
+  opencode: { instructions: AGENTS.md }
+  cursor: { status: not_configured }
+  gemini_cli: { status: not_configured }
+  zed: { status: not_configured }
+items:
+  - { id: python-patterns, kind: skill, path: .agents/skills/python-patterns/SKILL.md, activation: on-demand }
+  - { id: python-testing, kind: skill, path: .agents/skills/python-testing/SKILL.md, activation: on-demand }
+  - { id: backend-patterns, kind: skill, path: .agents/skills/backend-patterns/SKILL.md, activation: on-demand }
+  - { id: api-design, kind: skill, path: .agents/skills/api-design/SKILL.md, activation: on-demand }
+  - { id: security-review, kind: skill, path: .agents/skills/security-review/SKILL.md, activation: on-demand }
+  - { id: database-migrations, kind: skill, path: .agents/skills/database-migrations/SKILL.md, activation: on-demand }
+  - { id: tdd-workflow, kind: skill, path: .agents/skills/tdd-workflow/SKILL.md, activation: on-demand }
+  - { id: verification-loop, kind: skill, path: .agents/skills/verification-loop/SKILL.md, activation: on-demand }
+  - { id: cost-aware-llm-pipeline, kind: skill, path: .agents/skills/cost-aware-llm-pipeline/SKILL.md, activation: on-demand }
+  - { id: context-budget, kind: skill, path: .agents/skills/context-budget/SKILL.md, activation: on-demand }
+  - { id: planner, kind: agent, path: .claude/agents/planner.md, activation: on-demand }
+  - { id: architect, kind: agent, path: .claude/agents/architect.md, activation: on-demand }
+  - { id: code-reviewer, kind: agent, path: .claude/agents/code-reviewer.md, activation: on-demand }
+  - { id: security-reviewer, kind: agent, path: .claude/agents/security-reviewer.md, activation: on-demand }
+  - { id: tdd-guide, kind: agent, path: .claude/agents/tdd-guide.md, activation: on-demand }
+  - { id: build-error-resolver, kind: agent, path: .claude/agents/build-error-resolver.md, activation: on-demand }
+  - { id: database-reviewer, kind: agent, path: .claude/agents/database-reviewer.md, activation: on-demand }
+  - { id: refactor-cleaner, kind: agent, path: .claude/agents/refactor-cleaner.md, activation: on-demand }
+  - { id: doc-updater, kind: agent, path: .claude/agents/doc-updater.md, activation: on-demand }
