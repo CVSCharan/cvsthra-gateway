@@ -199,23 +199,49 @@ def load_env_into_environ(env_path: Path | None = None) -> None:
 DEFAULT_GATEWAY_API_KEY = "local-dev-key-change-me"
 
 
+def _read_regular_token_file(token_path: Path) -> str:
+    """Read token_path safely without following symlinks."""
+    if token_path.is_symlink():
+        raise ValueError(f"Refusing to read symlinked gateway token path: {token_path}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(token_path, flags)
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except Exception:
+        raise
+
+
 def ensure_gateway_api_key(data_dir: Path, configured_key: str) -> str:
-    """Return configured gateway key, or provision a 0600 per-install cvsthra_gw_ token."""
+    """Return configured gateway key, or atomically provision a 0600 cvsthra_gw_ token."""
     trimmed = configured_key.strip()
     if trimmed and trimmed != DEFAULT_GATEWAY_API_KEY:
         return trimmed
 
     token_path = data_dir / ".gateway_token"
+    if token_path.is_symlink():
+        raise ValueError(f"Refusing symlinked gateway token path: {token_path}")
     if token_path.exists():
-        existing = token_path.read_text(encoding="utf-8").strip()
+        existing = _read_regular_token_file(token_path)
         if existing:
             return existing
 
     data_dir.mkdir(parents=True, exist_ok=True)
     token = f"cvsthra_gw_{secrets.token_urlsafe(32)}"
-    token_path.write_text(f"{token}\n", encoding="utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
-        os.chmod(token_path, 0o600)
-    except OSError:
-        pass
+        fd = os.open(token_path, flags, 0o600)
+    except FileExistsError:
+        existing = _read_regular_token_file(token_path)
+        if existing:
+            return existing
+        raise
+
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"{token}\n")
+        if os.name == "posix":
+            os.chmod(token_path, 0o600)
+    except Exception:
+        raise
     return token

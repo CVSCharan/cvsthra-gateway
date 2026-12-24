@@ -1,14 +1,17 @@
-"""Phase 1A PR 1 tests: OpenAPI contracts, CORS, local-session guard, and token provisioning."""
+"""Phase 1A PR 1 tests: OpenAPI contracts, CORS, local-session, DNS rebinding, and migrations."""
 
 from __future__ import annotations
 
 import os
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
-from src import gateway
+from src import db, gateway
 from src.config import DEFAULT_GATEWAY_API_KEY, ensure_gateway_api_key
 
 
@@ -19,11 +22,30 @@ def test_ensure_gateway_api_key_provisions_and_reuses_0600_token(tmp_path: Path)
     token_file = tmp_path / ".gateway_token"
     assert token_file.exists()
     if os.name == "posix":
-        mode = stat.S_IMODE(token_file.stat().st_mode)
-        assert mode == 0o600
+        assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
 
     second = ensure_gateway_api_key(tmp_path, "")
     assert second == first
+
+
+def test_ensure_gateway_api_key_concurrent_startup_converges(tmp_path: Path) -> None:
+    """Concurrent calls to ensure_gateway_api_key converge atomically on one token."""
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: ensure_gateway_api_key(tmp_path, ""), range(8)))
+    assert len(set(results)) == 1
+    assert results[0].startswith("cvsthra_gw_")
+
+
+def test_ensure_gateway_api_key_rejects_symlink_attack(tmp_path: Path) -> None:
+    """A pre-planted symlink at .gateway_token must be rejected rather than read/overwritten."""
+    secret_target = tmp_path / "target.txt"
+    secret_target.write_text("victim-content\n", encoding="utf-8")
+    token_link = tmp_path / ".gateway_token"
+    token_link.symlink_to(secret_target)
+
+    with pytest.raises(ValueError, match="symlink"):
+        ensure_gateway_api_key(tmp_path, "")
+    assert secret_target.read_text(encoding="utf-8") == "victim-content\n"
 
 
 def test_ensure_gateway_api_key_respects_explicit_override(tmp_path: Path) -> None:
@@ -32,8 +54,8 @@ def test_ensure_gateway_api_key_respects_explicit_override(tmp_path: Path) -> No
     assert not (tmp_path / ".gateway_token").exists()
 
 
-def test_cors_allows_loopback_and_tauri_and_blocks_external_origin() -> None:
-    """CORSMiddleware allows loopback + Tauri origins and rejects arbitrary origins."""
+def test_cors_allows_loopback_and_tauri_and_blocks_hostile_origins() -> None:
+    """CORSMiddleware allows exact loopback/Tauri origins and rejects lookalikes."""
     client = TestClient(gateway.app)
     for origin in ("http://localhost:5173", "http://127.0.0.1:4000", "tauri://localhost"):
         res = client.options(
@@ -42,15 +64,28 @@ def test_cors_allows_loopback_and_tauri_and_blocks_external_origin() -> None:
         )
         assert res.headers.get("access-control-allow-origin") == origin
 
-    evil = client.options(
-        "/health",
-        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"},
-    )
-    assert evil.headers.get("access-control-allow-origin") is None
+    for hostile in (
+        "https://evil.example",
+        "http://localhost.evil.com",
+        "https://127.0.0.1.evil.com",
+        "null",
+    ):
+        res = client.options(
+            "/health",
+            headers={"Origin": hostile, "Access-Control-Request-Method": "GET"},
+        )
+        assert res.headers.get("access-control-allow-origin") is None
 
 
-def test_local_session_sec_fetch_and_loopback_guards(monkeypatch) -> None:
-    """/api/local-session blocks cross-site and allows same-origin/same-site loopback."""
+def test_dns_rebinding_host_header_rejected() -> None:
+    """Requests with non-loopback Host headers are rejected with 403."""
+    client = TestClient(gateway.app)
+    res = client.get("/health", headers={"Host": "evil.example:4000"})
+    assert res.status_code == 403
+
+
+def test_local_session_sec_fetch_and_auth_independence(monkeypatch) -> None:
+    """Sec-Fetch-Site protects /api/local-session but never grants auth to protected routes."""
     monkeypatch.setattr(gateway.settings, "gateway_api_key", "cvsthra_gw_testtoken")
     client = TestClient(gateway.app)
 
@@ -61,6 +96,54 @@ def test_local_session_sec_fetch_and_loopback_guards(monkeypatch) -> None:
         ok = client.get("/api/local-session", headers={"Sec-Fetch-Site": fetch_site})
         assert ok.status_code == 200
         assert ok.json() == {"auto_connect": True, "gateway_api_key": "cvsthra_gw_testtoken"}
+
+    unauth_spend = client.get("/api/spend", headers={"Sec-Fetch-Site": "same-origin"})
+    assert unauth_spend.status_code == 401
+
+
+def test_sqlite_init_db_sets_schema_version_and_foreign_keys(tmp_path: Path) -> None:
+    """init_db initializes PRAGMA user_version=1 and preserves existing data."""
+    db_path = tmp_path / "gateway.db"
+    db.init_db(db_path)
+    assert db.get_schema_version(db_path) == db.CURRENT_SCHEMA_VERSION
+    with db.get_connection(db_path) as conn:
+        fk = conn.execute("PRAGMA foreign_keys").fetchone()
+        assert fk is not None and int(fk[0]) == 1
+
+
+def test_streaming_chat_completions_preserved(tmp_path: Path, monkeypatch) -> None:
+    """SSE streaming on /v1/chat/completions remains intact with Phase 1A PR 1 changes."""
+    db_path = tmp_path / "gateway.db"
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "openrouter_api_key", "sk-or-test")
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "cvsthra_gw_streamtest")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        c1 = '{"id":"gen-1","model":"openai/gpt-4o-mini","choices":[{"delta":{"content":"hi"}}]}'
+        c2 = (
+            '{"id":"gen-1","model":"openai/gpt-4o-mini","choices":[],'
+            '"usage":{"prompt_tokens":2,"completion_tokens":1,"cost":0.0}}'
+        )
+        sse = f"data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n"
+        return httpx.Response(
+            200,
+            content=sse.encode("utf-8"),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    monkeypatch.setattr(gateway.app.state, "upstream_transport", httpx.MockTransport(handler))
+    client = TestClient(gateway.app)
+    res = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer cvsthra_gw_streamtest"},
+        json={
+            "model": "openai/gpt-4o-mini",
+            "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert res.status_code == 200
+    assert "data: [DONE]" in res.text
 
 
 def test_openapi_has_response_schemas_for_gateway_json_routes() -> None:

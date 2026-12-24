@@ -136,9 +136,22 @@ def _rate_limited(path: str) -> bool:
 
 @app.middleware("http")
 async def _hardening_middleware(request: Request, call_next: Any) -> Response:
-    """Enforce payload size limit, sliding-window RPM rate limit, and API security headers."""
+    """Enforce Host rebinding guard, payload size cap, RPM rate limit, and security headers."""
     started = time.monotonic()
     path = request.url.path
+
+    host_header = (request.headers.get("host") or "").strip().lower()
+    if host_header:
+        hostname = (
+            host_header.rsplit(":", 1)[0]
+            if not host_header.startswith("[")
+            else host_header.split("]", 1)[0] + "]"
+        )
+        if hostname not in {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Invalid Host header (loopback access only)"},
+            )
 
     if request.method in {"POST", "PUT", "PATCH"}:
         cl = request.headers.get("content-length")

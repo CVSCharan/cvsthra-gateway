@@ -139,11 +139,25 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
+CURRENT_SCHEMA_VERSION = 1
+
+
+def get_schema_version(db_path: Path) -> int:
+    """Return SQLite PRAGMA user_version for db_path."""
+    with get_connection(db_path) as conn:
+        row = conn.execute("PRAGMA user_version").fetchone()
+        return int(row[0]) if row is not None else 0
+
+
 def init_db(db_path: Path) -> None:
-    """Create all FinOps and chat tables if they do not exist."""
+    """Create all FinOps and chat tables and apply versioned SQLite migrations."""
     with get_connection(db_path) as conn:
         conn.executescript(_SCHEMA_SQL)
         _ensure_column(conn, "requests", "generation_id", "TEXT")
+        version_row = conn.execute("PRAGMA user_version").fetchone()
+        version = int(version_row[0]) if version_row is not None else 0
+        if version < CURRENT_SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
 
 def get_month_spend(
