@@ -1849,6 +1849,11 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
         if custom_target is not None:
             provider_cfg, custom_model_name, custom_key = custom_target
             url = f"{provider_cfg['base_url'].rstrip('/')}/chat/completions"
+            if app.state.upstream_transport is None:
+                try:
+                    custom_providers.validate_endpoint_destination(url)
+                except ValueError as exc:
+                    raise HTTPException(status_code=503, detail=str(exc)) from exc
             headers = {"Content-Type": "application/json"}
             if custom_key:
                 headers["Authorization"] = f"Bearer {custom_key}"
@@ -1916,6 +1921,11 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
             base_url = str(provider_cfg.get("base_url") or "").rstrip("/")
             url = f"{base_url}/chat/completions"
+            if app.state.upstream_transport is None:
+                try:
+                    custom_providers.validate_endpoint_destination(url)
+                except ValueError as exc:
+                    raise HTTPException(status_code=503, detail=str(exc)) from exc
             headers = {"Content-Type": "application/json"}
             if custom_key:
                 headers["Authorization"] = f"Bearer {custom_key}"
@@ -1942,8 +1952,9 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
                     "including in-flight reservations. Use router/free or raise MONTHLY_CAP_USD."
                 ),
             )
+    keep_ambiguous_hold = False
     try:
-        return await _dispatch_chat_completion(
+        resp = await _dispatch_chat_completion(
             request=request,
             payload=payload,
             requested_model=requested_model,
@@ -1959,8 +1970,19 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
             reservation_id=reservation_id,
             selected_account_id=selected_account_id,
         )
+        if resp.headers.get("X-CVSTHRA-Cost-Status") == "unknown_cost":
+            keep_ambiguous_hold = True
+        return resp
+    except httpx.ConnectError:
+        # Confirmed pre-dispatch connection failure: release reservation.
+        raise
+    except httpx.HTTPError:
+        # Post-connect / timeout error may be billable upstream; retain conservative hold.
+        if is_paid and reservation_id is not None:
+            keep_ambiguous_hold = True
+        raise
     finally:
-        if not payload.get("stream"):
+        if not payload.get("stream") and not keep_ambiguous_hold:
             db.release_budget_reservation(settings.db_path, reservation_id)
 
 
@@ -2103,6 +2125,10 @@ async def _dispatch_chat_completion(
             set_dual_compat_header(resp_headers, "Loop-Action", loop_action_header)
         if redacted_count > 0:
             set_dual_compat_header(resp_headers, "Secrets-Redacted", str(redacted_count))
+        if is_paid and reservation_id is not None and not isinstance(data.get("usage"), dict):
+            # Missing usage on a billable 200 response: retain conservative reservation hold.
+            resp_headers["X-CVSTHRA-Cost-Status"] = "unknown_cost"
+            return JSONResponse(status_code=resp.status_code, content=data, headers=resp_headers)
         return JSONResponse(status_code=resp.status_code, content=data, headers=resp_headers)
 
     async def stream_openrouter() -> AsyncIterator[bytes]:
@@ -2202,7 +2228,11 @@ async def _dispatch_chat_completion(
                     tags=tags,
                     generation_id=generation_id,
                 )
-            db.release_budget_reservation(settings.db_path, reservation_id)
+            # Release only on >=400 rejection or completed stream with usage (or free route).
+            confirmed_non_billable = status_code >= 400
+            settled_with_usage = recorded and (final_usage is not None or not is_paid)
+            if confirmed_non_billable or settled_with_usage:
+                db.release_budget_reservation(settings.db_path, reservation_id)
 
     resp_headers: dict[str, str] = {"X-Request-Id": req_id}
     if loop_action_header:

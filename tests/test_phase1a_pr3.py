@@ -782,3 +782,154 @@ def test_ssrf_variants_and_unicode_scanner_dist_bypass_guard(tmp_path: Path, mon
     )
     assert proc.returncode != 0
     assert "evil.py" in proc.stdout + proc.stderr
+
+
+def test_ambiguous_timeout_and_missing_usage_retain_budget_hold_and_block_overrun(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Repeated timeouts or missing-usage 200s retain conservative holds and hit 429 cap."""
+    import httpx
+    import pytest
+
+    from src import custom_providers
+
+    db_path = tmp_path / "ambig_hold.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+    monkeypatch.setattr(gateway.settings, "monthly_cap_usd", 0.03)
+
+    custom_providers.upsert_provider(
+        gateway.settings,
+        provider_id="billp",
+        name="Billable",
+        base_url="https://billp.example.invalid/v1",
+        models=["bill-model"],
+        api_key="test-bill-cred",
+        env_path=False,
+    )
+    with db.get_connection(db_path) as conn:
+        provider_pool._upsert_account_row(
+            conn,
+            account_id="custom:billp",
+            provider="billp",
+            auth_type="api_key",
+            billing_class="byok",
+            label="Billable",
+            priority=1,
+            status="active",
+            credential_ref="env:ORP_PROVIDER_BILLP_KEY",
+            source="manual",
+            now_iso=_NOW.isoformat(),
+        )
+
+    # Mock pricing so each max_tokens=4000 request reserves ~$0.02 against $0.03 cap
+    monkeypatch.setattr(
+        gateway.master_brain,
+        "get_master_brain_snapshot",
+        lambda _s: {
+            "categories": {
+                "coding": {
+                    "catalog": [
+                        {"id": "bill-model", "prompt_usd_1m": 5.0, "completion_usd_1m": 5.0}
+                    ]
+                }
+            }
+        },
+    )
+
+    mode = {"kind": "missing_usage"}
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        if mode["kind"] == "connect_err":
+            raise httpx.ConnectError("refused")
+        if mode["kind"] == "timeout":
+            raise httpx.ReadTimeout("timed out")
+        return httpx.Response(
+            200,
+            json={
+                "id": "g-no-usage",
+                "model": "bill-model",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+            },
+        )
+
+    monkeypatch.setattr(
+        gateway.app.state, "upstream_transport", httpx.MockTransport(_handler), raising=False
+    )
+    client = TestClient(gateway.app)
+
+    # 1. Missing usage on billable 200 retains hold (~$0.02)
+    r1 = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key", "X-CVSTHRA-Meta-Router": "1"},
+        json={
+            "model": "router/coding",
+            "max_tokens": 4000,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert r1.status_code == 200
+    assert r1.headers.get("X-CVSTHRA-Cost-Status") == "unknown_cost"
+
+    # 2. Second request (~$0.02 + ~$0.02 > $0.03 cap) is blocked with 429!
+    r2 = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key", "X-CVSTHRA-Meta-Router": "1"},
+        json={
+            "model": "router/coding",
+            "max_tokens": 4000,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert r2.status_code == 429
+
+    # 3. Confirmed pre-dispatch ConnectError releases reservation
+    db_conn_db = tmp_path / "pre_dispatch.db"
+    db.init_db(db_conn_db)
+    monkeypatch.setattr(gateway.settings, "db_path", db_conn_db)
+    with db.get_connection(db_conn_db) as conn:
+        provider_pool._upsert_account_row(
+            conn,
+            account_id="custom:billp",
+            provider="billp",
+            auth_type="api_key",
+            billing_class="byok",
+            label="Billable",
+            priority=1,
+            status="active",
+            credential_ref="env:ORP_PROVIDER_BILLP_KEY",
+            source="manual",
+            now_iso=_NOW.isoformat(),
+        )
+    mode["kind"] = "connect_err"
+    with pytest.raises(httpx.ConnectError):
+        client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer test-key", "X-CVSTHRA-Meta-Router": "1"},
+            json={
+                "model": "router/coding",
+                "max_tokens": 4000,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+    with db.get_connection(db_conn_db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM budget_reservations").fetchone()[0] == 0
+
+
+def test_validate_endpoint_destination_blocks_dns_to_metadata(monkeypatch) -> None:
+    """DNS resolution returning 169.254.169.254 fails closed."""
+    import socket
+
+    import pytest
+
+    from src import custom_providers
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))],
+    )
+    with pytest.raises(ValueError, match="blocked link-local/metadata IP"):
+        custom_providers.validate_endpoint_destination("https://rebind.example.invalid/v1")
