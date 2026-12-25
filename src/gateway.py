@@ -34,6 +34,7 @@ from src import (
     master_brain,
     mcp_registry,
     otel,
+    provider_pool,
     responses_adapter,
     routes_hermes,
     routes_workspace,
@@ -100,6 +101,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     )
     _app.state.shared_client = httpx.AsyncClient(timeout=120.0)
     try:
+        db.init_db(settings.db_path)
+        provider_pool.sync_provider_accounts(settings.db_path, settings)
         stale = db.prune_stale_budget_reservations(settings.db_path)
         if stale:
             logger.warning("Pruned %d stale budget reservation(s) from a previous run", stale)
@@ -1076,6 +1079,33 @@ def api_delete_provider(provider_id: str) -> dict[str, Any]:
     if not deleted:
         raise HTTPException(status_code=404, detail="Provider not found")
     return {"deleted": True, "providers": custom_providers.list_providers(settings)}
+
+
+@app.get(
+    "/api/provider-accounts",
+    response_model=schemas.ProviderAccountsResponse,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_list_provider_accounts() -> dict[str, Any]:
+    """Return normalized provider accounts with tri-state capabilities and masked credentials."""
+    accounts = [
+        a.model_dump() for a in provider_pool.list_provider_accounts_sanitized(settings.db_path)
+    ]
+    return {"accounts": accounts}
+
+
+@app.post(
+    "/api/provider-accounts/sync",
+    response_model=schemas.ProviderAccountsSyncResponse,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_sync_provider_accounts() -> dict[str, Any]:
+    """Idempotently synchronize provider accounts from env and providers.json."""
+    res = provider_pool.sync_provider_accounts(settings.db_path, settings)
+    accounts = [
+        a.model_dump() for a in provider_pool.list_provider_accounts_sanitized(settings.db_path)
+    ]
+    return {"synced": res["synced"], "accounts": accounts}
 
 
 @app.get(
