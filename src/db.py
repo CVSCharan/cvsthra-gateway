@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -120,13 +122,26 @@ def current_utc_month() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m")
 
 
+_DB_INIT_LOCK = threading.RLock()
+
+
 def get_connection(db_path: Path) -> sqlite3.Connection:
     """Open an embedded SQLite connection configured with WAL mode."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=15.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000;")
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=15000;")
+    mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+    if mode_row is None or str(mode_row[0]).lower() != "wal":
+        with _DB_INIT_LOCK:
+            for attempt in range(5):
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                    break
+                except sqlite3.OperationalError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     return conn
@@ -139,7 +154,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 _V2_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS provider_accounts (
@@ -244,31 +259,48 @@ def _apply_v2_schema(conn: sqlite3.Connection) -> None:
     conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
 
+def _apply_v3_schema(conn: sqlite3.Connection) -> None:
+    """Apply additive v3 columns for durable unknown_cost holds and reconciliation."""
+    _ensure_column(conn, "budget_reservations", "status", "TEXT NOT NULL DEFAULT 'active'")
+    _ensure_column(conn, "budget_reservations", "reconciled_cost_usd", "REAL")
+    _ensure_column(conn, "budget_reservations", "reconciled_at", "TEXT")
+    _ensure_column(conn, "budget_reservations", "reconciliation_note", "TEXT")
+    _ensure_column(conn, "requests", "cost_status", "TEXT NOT NULL DEFAULT 'known'")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_budget_reservations_month_status "
+        "ON budget_reservations(month, status)"
+    )
+    conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+
+
 def init_db(db_path: Path) -> None:
     """Read schema version before mutation, reject newer DBs, and apply migrations atomically."""
-    conn = get_connection(db_path)
-    try:
-        version_row = conn.execute("PRAGMA user_version").fetchone()
-        version = int(version_row[0]) if version_row is not None else 0
-        if version > CURRENT_SCHEMA_VERSION:
-            raise RuntimeError(
-                f"Unsupported database schema version {version} > {CURRENT_SCHEMA_VERSION}; "
-                f"upgrade orp-gateway before opening {db_path}"
-            )
-        if version == CURRENT_SCHEMA_VERSION:
-            return
-        conn.execute("BEGIN IMMEDIATE")
+    with _DB_INIT_LOCK:
+        conn = get_connection(db_path)
         try:
-            if version < 1:
-                _apply_v1_schema(conn)
-            if version < 2:
-                _apply_v2_schema(conn)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-    finally:
-        conn.close()
+            version_row = conn.execute("PRAGMA user_version").fetchone()
+            version = int(version_row[0]) if version_row is not None else 0
+            if version > CURRENT_SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"Unsupported database schema version {version} > {CURRENT_SCHEMA_VERSION}; "
+                    f"upgrade orp-gateway before opening {db_path}"
+                )
+            if version == CURRENT_SCHEMA_VERSION:
+                return
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if version < 1:
+                    _apply_v1_schema(conn)
+                if version < 2:
+                    _apply_v2_schema(conn)
+                if version < 3:
+                    _apply_v3_schema(conn)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        finally:
+            conn.close()
 
 
 def get_month_spend(
@@ -339,15 +371,16 @@ def reserve_budget(
         else:
             spent = float(row["spent_usd"])
         reserved = conn.execute(
-            "SELECT COALESCE(SUM(reserved_usd), 0) FROM budget_reservations WHERE month = ?",
+            "SELECT COALESCE(SUM(reserved_usd), 0) FROM budget_reservations "
+            "WHERE month = ? AND status IN ('active', 'dispatched', 'unknown_cost')",
             (target_month,),
         ).fetchone()[0]
         if spent + float(reserved) + amount > hard_cap_usd:
             conn.rollback()
             return None
         conn.execute(
-            "INSERT INTO budget_reservations (id, month, reserved_usd, created_at) "
-            "VALUES (?, ?, ?, ?)",
+            "INSERT INTO budget_reservations (id, month, reserved_usd, status, created_at) "
+            "VALUES (?, ?, ?, 'active', ?)",
             (reservation_id, target_month, amount, now_iso),
         )
         conn.commit()
@@ -367,16 +400,116 @@ def release_budget_reservation(db_path: Path, reservation_id: str | None) -> Non
         conn.execute("DELETE FROM budget_reservations WHERE id = ?", (reservation_id,))
 
 
-def prune_stale_budget_reservations(db_path: Path, *, older_than_seconds: int = 3600) -> int:
-    """Delete reservations orphaned by a crash; returns rows removed.
+def mark_reservation_dispatched(db_path: Path, reservation_id: str | None) -> None:
+    """Persist durable 'dispatched' state before submitting upstream request (crash-safe)."""
+    if not reservation_id:
+        return
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE budget_reservations SET status = 'dispatched' "
+            "WHERE id = ? AND status = 'active'",
+            (reservation_id,),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
-    Tolerates a database that predates the reservation table (fresh install or
-    upgrade), since this runs at startup before any request initializes the schema.
-    """
+
+def mark_reservation_unknown_cost(
+    db_path: Path, reservation_id: str | None, *, note: str = "ambiguous_execution"
+) -> None:
+    """Transition an active/dispatched reservation to durable unknown_cost."""
+    if not reservation_id:
+        return
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE budget_reservations
+            SET status = 'unknown_cost', reconciliation_note = ?
+            WHERE id = ? AND status IN ('active', 'dispatched')
+            """,
+            (note[:500], reservation_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def reconcile_budget_reservation(
+    db_path: Path,
+    reservation_id: str,
+    *,
+    actual_cost_usd: float,
+    note: str = "manual_reconciliation",
+    soft_alert_usd: float = 10.0,
+    hard_cap_usd: float = 15.0,
+) -> bool:
+    """Idempotently settle an active or unknown_cost reservation to actual_cost_usd."""
+    init_db(db_path)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    actual = max(0.0, round(float(actual_cost_usd), 6))
+    conn = get_connection(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT month, status FROM budget_reservations WHERE id = ?",
+            (reservation_id,),
+        ).fetchone()
+        if row is None or str(row["status"]) not in {"active", "dispatched", "unknown_cost"}:
+            conn.rollback()
+            return False
+        target_month = str(row["month"])
+        conn.execute(
+            """
+            UPDATE budget_reservations
+            SET status = 'reconciled',
+                reconciled_cost_usd = ?,
+                reconciled_at = ?,
+                reconciliation_note = ?
+            WHERE id = ?
+            """,
+            (actual, now_iso, note[:500], reservation_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO budget_state (month, spent_usd, soft_alert_usd, hard_cap_usd, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(month) DO UPDATE SET
+                spent_usd = ROUND(budget_state.spent_usd + excluded.spent_usd, 6),
+                updated_at = excluded.updated_at
+            """,
+            (target_month, actual, soft_alert_usd, hard_cap_usd, now_iso),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def prune_stale_budget_reservations(db_path: Path, *, older_than_seconds: int = 3600) -> int:
+    """Delete only stale active (undispatched) reservations; never expire unknown_cost holds."""
     cutoff = (datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)).isoformat()
     with get_connection(db_path) as conn:
         try:
-            cur = conn.execute("DELETE FROM budget_reservations WHERE created_at < ?", (cutoff,))
+            cur = conn.execute(
+                "DELETE FROM budget_reservations WHERE status = 'active' AND created_at < ?",
+                (cutoff,),
+            )
         except sqlite3.OperationalError:
             return 0
         return cur.rowcount or 0
@@ -435,6 +568,7 @@ def record_request(
     generation_id: str | None = None,
     soft_alert_usd: float = 10.0,
     hard_cap_usd: float = 15.0,
+    cost_status: str = "known",
 ) -> None:
     """Insert metadata-only request record and update monthly budget_state."""
     init_db(db_path)
@@ -446,8 +580,8 @@ def record_request(
             INSERT INTO requests (
                 timestamp, session_id, task_id, repo, mode, role, model, provider,
                 prompt_tokens, completion_tokens, cached_tokens, cost_usd,
-                latency_ms, status, fallback_used, generation_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                latency_ms, status, fallback_used, generation_id, cost_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 now_iso,
@@ -466,6 +600,7 @@ def record_request(
                 status,
                 1 if fallback_used else 0,
                 generation_id,
+                cost_status,
             ),
         )
         conn.execute(

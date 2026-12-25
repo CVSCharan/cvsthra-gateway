@@ -24,9 +24,13 @@ const ignoredDirs = new Set([
   '.turbo',
   '.cache',
   'coverage',
-  'dist',
   'venv',
 ]);
+
+const ignoredRelativeDirPrefixes = [
+  'src/ui/dist',
+  'web/dist',
+];
 
 const textExtensions = new Set([
   '.md',
@@ -77,7 +81,12 @@ const targetedReplacements = [
 ];
 
 function shouldSkip(entryPath) {
-  return entryPath.split(path.sep).some(part => ignoredDirs.has(part));
+  const parts = entryPath.split(path.sep);
+  if (parts.some(part => ignoredDirs.has(part))) return true;
+  const rel = path.relative(repoRoot, entryPath).split(path.sep).join('/');
+  return ignoredRelativeDirPrefixes.some(
+    prefix => rel === prefix || rel.startsWith(`${prefix}/`)
+  );
 }
 
 function isTextFile(filePath) {

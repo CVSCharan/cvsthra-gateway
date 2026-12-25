@@ -77,6 +77,32 @@ def list_providers(settings: Settings) -> list[dict[str, Any]]:
     return result
 
 
+def validate_endpoint_destination(url: str) -> None:
+    """Fail closed if an endpoint hostname resolves to a link-local or cloud metadata IP."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("Endpoint URL must include a valid hostname")
+    if host in {"metadata.google.internal", "metadata.goog"}:
+        raise ValueError("Endpoint URL must not target cloud metadata endpoints")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"Endpoint DNS resolution failed for '{host}': {exc}") from exc
+    for info in infos:
+        addr_str = str(info[4][0]).split("%", 1)[0]
+        ip_obj = ipaddress.ip_address(addr_str)
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if ip_obj.is_link_local or str(ip_obj) == "fd00:ec2::254":
+            raise ValueError(f"Endpoint '{host}' resolved to blocked link-local/metadata IP")
+
+
 def upsert_provider(
     settings: Settings,
     *,
@@ -96,6 +122,34 @@ def upsert_provider(
     clean_url = base_url.strip().rstrip("/")
     if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
         raise ValueError("base_url must start with http:// or https://")
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    parsed = urlparse(clean_url)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("base_url must not contain embedded credentials")
+    parsed_host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not parsed_host:
+        raise ValueError("base_url must include a valid hostname")
+    if parsed_host in {"metadata.google.internal", "metadata.goog"}:
+        raise ValueError("base_url must not target cloud metadata endpoints")
+
+    def _is_link_local_or_metadata_ip(host_str: str) -> bool:
+        try:
+            ip_obj = ipaddress.ip_address(host_str)
+        except ValueError:
+            try:
+                packed = socket.inet_aton(host_str)
+                ip_obj = ipaddress.ip_address(packed)
+            except OSError:
+                return False
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        return ip_obj.is_link_local or str(ip_obj) == "fd00:ec2::254"
+
+    if _is_link_local_or_metadata_ip(parsed_host):
+        raise ValueError("base_url must not target cloud metadata endpoints")
 
     fmt = api_format.strip().lower() or "openai"
     if fmt not in _VALID_FORMATS:

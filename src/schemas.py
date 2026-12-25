@@ -137,3 +137,13 @@ class ProviderAccountsResponse(_FlexModel):
 class ProviderAccountsSyncResponse(_FlexModel):
     synced: int
     accounts: list[dict[str, Any]]
+
+
+class RouteDecisionResponse(_FlexModel):
+    policy_version: str
+    requested_model: str
+    selected_account_id: str | None = None
+    selected_provider: str | None = None
+    selected_model: str | None = None
+    quota_enforcement: str = "advisory"
+    paid_fallback_permitted: bool

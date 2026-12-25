@@ -12,6 +12,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -33,6 +34,7 @@ from src import (
     harness_opt,
     master_brain,
     mcp_registry,
+    meta_router,
     otel,
     provider_pool,
     responses_adapter,
@@ -280,12 +282,12 @@ _DEFAULT_ESTIMATE_OUTPUT_TOKENS = 4096
 _DEFAULT_ESTIMATE_USD_PER_M = 5.0  # conservative ceiling when a model is not in the snapshot
 
 
-def _estimate_request_cost_usd(payload: dict[str, Any]) -> float:
-    """Conservative pre-dispatch cost estimate for an atomic budget reservation.
+def _estimate_request_cost_usd(payload: dict[str, Any]) -> tuple[float, bool]:
+    """Pre-dispatch cost estimate for an atomic budget reservation.
 
-    Uses the cached Master Brain snapshot for per-1M pricing of the primary model and
-    the worst case of its fallbacks; unknown models use a conservative ceiling. Input
-    tokens are estimated from UTF-8 bytes (1.5x) and output is bounded by max_tokens.
+    Uses the cached Master Brain snapshot for per-1M pricing of the primary model.
+    Returns (estimated_usd, pricing_known). When pricing_known is False, the default
+    estimate is a fallback heuristic only — not a guaranteed provider ceiling.
     """
     prompt_bytes = len(json.dumps(payload.get("messages") or []).encode("utf-8"))
     input_tokens = int(prompt_bytes * 1.5) + 64
@@ -296,6 +298,7 @@ def _estimate_request_cost_usd(payload: dict[str, Any]) -> float:
     max_out = max(1, min(max_out, _DEFAULT_ESTIMATE_OUTPUT_TOKENS))
 
     in_per_m = out_per_m = _DEFAULT_ESTIMATE_USD_PER_M
+    pricing_known = False
     snapshot = master_brain.get_master_brain_snapshot(settings)
     if isinstance(snapshot, dict):
         entries: dict[str, dict[str, Any]] = {}
@@ -304,11 +307,14 @@ def _estimate_request_cost_usd(payload: dict[str, Any]) -> float:
                 if isinstance(m, dict) and m.get("id"):
                     entries[str(m["id"])] = m
         primary = entries.get(str(payload.get("model")))
-        if primary:
-            in_per_m = float(primary.get("prompt_usd_1m") or _DEFAULT_ESTIMATE_USD_PER_M)
-            out_per_m = float(primary.get("completion_usd_1m") or _DEFAULT_ESTIMATE_USD_PER_M)
+        if primary and (
+            primary.get("prompt_usd_1m") is not None or primary.get("completion_usd_1m") is not None
+        ):
+            in_per_m = float(primary.get("prompt_usd_1m") or 0.0)
+            out_per_m = float(primary.get("completion_usd_1m") or 0.0)
+            pricing_known = True
     est = (input_tokens / 1_000_000) * in_per_m + (max_out / 1_000_000) * out_per_m
-    return round(est, 6)
+    return round(est, 6), pricing_known
 
 
 def _resolve_payload(body: dict[str, Any]) -> tuple[dict[str, Any], str, bool, list[str]]:
@@ -371,7 +377,9 @@ def _resolve_payload(body: dict[str, Any]) -> tuple[dict[str, Any], str, bool, l
             existing_plugins.append({"id": "auto-router", "allowed_models": profile.allowed_models})
             payload["plugins"] = existing_plugins
     else:
-        is_paid = not requested_model.endswith(":free") and requested_model != "openrouter/free"
+        is_paid = requested_model.startswith("custom:") or (
+            not requested_model.endswith(":free") and requested_model != "openrouter/free"
+        )
         if payload.get("max_tokens") is None:
             payload["max_tokens"] = 4096
 
@@ -418,14 +426,18 @@ def _openrouter_headers() -> dict[str, str]:
 async def _upstream_client() -> AsyncIterator[httpx.AsyncClient]:
     """Yield shared pooled AsyncClient in production, or isolated mock client in tests."""
     if app.state.upstream_transport is not None:
-        async with httpx.AsyncClient(timeout=120.0, transport=app.state.upstream_transport) as c:
+        async with httpx.AsyncClient(
+            timeout=120.0,
+            follow_redirects=False,
+            transport=app.state.upstream_transport,
+        ) as c:
             yield c
         return
     shared = getattr(app.state, "shared_client", None)
     if shared is not None and not shared.is_closed:
         yield shared
         return
-    async with httpx.AsyncClient(timeout=120.0) as c:
+    async with httpx.AsyncClient(timeout=120.0, follow_redirects=False) as c:
         yield c
 
 
@@ -463,6 +475,7 @@ def _record_usage(
     status: int,
     tags: dict[str, str | None],
     generation_id: str | None = None,
+    cost_status: str = "known",
 ) -> None:
     """Persist metadata-only FinOps telemetry in SQLite."""
     usage = usage or {}
@@ -503,6 +516,7 @@ def _record_usage(
         generation_id=generation_id,
         soft_alert_usd=settings.soft_alert_usd,
         hard_cap_usd=settings.monthly_cap_usd,
+        cost_status=cost_status,
     )
 
 
@@ -1106,6 +1120,25 @@ def api_sync_provider_accounts() -> dict[str, Any]:
         a.model_dump() for a in provider_pool.list_provider_accounts_sanitized(settings.db_path)
     ]
     return {"synced": res["synced"], "accounts": accounts}
+
+
+@app.post(
+    "/api/meta-router/select",
+    response_model=schemas.RouteDecisionResponse,
+    dependencies=[Depends(_verify_auth)],
+)
+async def api_meta_router_select(request: Request) -> dict[str, Any]:
+    """Read-only dry-run route selection preview (never reserves budget or resolves secrets)."""
+    body = await _read_json_body(request)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="JSON object expected")
+    try:
+        routing_req = meta_router.RoutingRequest(**body)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid routing request: {exc}") from exc
+    accounts = provider_pool.list_provider_accounts_sanitized(settings.db_path)
+    decision = meta_router.select_route(routing_req, accounts)
+    return decision.model_dump()
 
 
 @app.get(
@@ -1824,6 +1857,11 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
         if custom_target is not None:
             provider_cfg, custom_model_name, custom_key = custom_target
             url = f"{provider_cfg['base_url'].rstrip('/')}/chat/completions"
+            if app.state.upstream_transport is None:
+                try:
+                    custom_providers.validate_endpoint_destination(url)
+                except ValueError as exc:
+                    raise HTTPException(status_code=503, detail=str(exc)) from exc
             headers = {"Content-Type": "application/json"}
             if custom_key:
                 headers["Authorization"] = f"Bearer {custom_key}"
@@ -1833,9 +1871,97 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
     req_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
     started = time.monotonic()
 
+    selected_account_id: str | None = None
+    meta_header = (
+        resolve_compat_header(request.headers, "X-CVSTHRA-Meta-Router", "X-ORP-Meta-Router") or ""
+    ).strip()
+    routing_policy = str(body.get("routing_policy") or "").strip().lower()
+    if meta_header == "1" or routing_policy in {"free_first", "free_only"}:
+        force_free_only = routing_policy == "free_only" or not is_paid
+        routing_req = meta_router.RoutingRequest(
+            requested_model=str(body.get("model") or "router/auto"),
+            required_capabilities=(["tools"] if routed_body.get("tools") else [])
+            + (["streaming"] if routed_body.get("stream") else []),
+            free_only=force_free_only,
+            paid_fallback_permitted=False if force_free_only else bool(is_paid),
+            correlation_id=req_id,
+        )
+        accounts = provider_pool.list_provider_accounts_sanitized(settings.db_path)
+        decision = meta_router.select_route(routing_req, accounts)
+        if decision.selected_account_id is None:
+            raise HTTPException(
+                status_code=503,
+                detail=f"No eligible provider route: {', '.join(decision.reason_codes)}",
+            )
+        selected_account_id = decision.selected_account_id
+        if decision.selected_provider == "ollama" and settings.ollama_base_url.strip():
+            return await _forward_to_ollama(
+                payload=payload,
+                requested_model=requested_model,
+                tags=tags,
+                started=started,
+                req_id=req_id,
+            )
+        if not requested_model.startswith("custom:") and selected_account_id.startswith("custom:"):
+            custom_pid = selected_account_id.split(":", 1)[1].strip().lower()
+            configured = next(
+                (p for p in custom_providers.list_providers(settings) if p.get("id") == custom_pid),
+                None,
+            )
+            if configured is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Selected custom provider '{custom_pid}' is not configured",
+                )
+            candidate_models = configured.get("models") or []
+            sel_model = str(decision.selected_model or "")
+            target_model = (
+                sel_model
+                if sel_model and not sel_model.startswith("router/")
+                else (str(candidate_models[0]) if candidate_models else payload["model"])
+            )
+            try:
+                provider_cfg, resolved_model, custom_key = custom_providers.resolve_custom_target(
+                    f"custom:{custom_pid}/{target_model}",
+                    settings,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            base_url = str(provider_cfg.get("base_url") or "").rstrip("/")
+            url = f"{base_url}/chat/completions"
+            if app.state.upstream_transport is None:
+                try:
+                    custom_providers.validate_endpoint_destination(url)
+                except ValueError as exc:
+                    raise HTTPException(status_code=503, detail=str(exc)) from exc
+            headers = {"Content-Type": "application/json"}
+            if custom_key:
+                headers["Authorization"] = f"Bearer {custom_key}"
+            payload = {**payload, "model": resolved_model}
+            for k in ("models", "route", "provider", "plugins"):
+                payload.pop(k, None)
+            fallbacks = []
+
     reservation_id: str | None = None
+    strict_budget = (
+        bool(getattr(settings, "strict_budget", False))
+        or bool(body.get("strict_budget"))
+        or (
+            resolve_compat_header(request.headers, "X-CVSTHRA-Strict-Budget", "X-ORP-Strict-Budget")
+            or ""
+        ).strip()
+        == "1"
+    )
     if is_paid:
-        estimated = _estimate_request_cost_usd(payload)
+        estimated, pricing_known = _estimate_request_cost_usd(payload)
+        if strict_budget and not pricing_known:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Unknown model pricing for '{payload.get('model')}' under strict_budget; "
+                    "select a model with verified pricing or disable strict_budget."
+                ),
+            )
         reservation_id = db.reserve_budget(
             settings.db_path,
             amount_usd=estimated,
@@ -1851,8 +1977,9 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
                     "including in-flight reservations. Use router/free or raise MONTHLY_CAP_USD."
                 ),
             )
+    keep_ambiguous_hold = False
     try:
-        return await _dispatch_chat_completion(
+        resp = await _dispatch_chat_completion(
             request=request,
             payload=payload,
             requested_model=requested_model,
@@ -1866,9 +1993,24 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
             req_id=req_id,
             started=started,
             reservation_id=reservation_id,
+            selected_account_id=selected_account_id,
         )
+        if resp.headers.get("X-CVSTHRA-Cost-Status") == "unknown_cost":
+            keep_ambiguous_hold = True
+        return resp
+    except httpx.ConnectError:
+        # Confirmed pre-dispatch connection failure: release reservation.
+        raise
+    except httpx.HTTPError:
+        # Post-connect / timeout error may be billable upstream; mark durable unknown_cost hold.
+        if is_paid and reservation_id is not None:
+            keep_ambiguous_hold = True
+            db.mark_reservation_unknown_cost(
+                settings.db_path, reservation_id, note="ambiguous_http_error"
+            )
+        raise
     finally:
-        if not payload.get("stream"):
+        if not payload.get("stream") and not keep_ambiguous_hold:
             db.release_budget_reservation(settings.db_path, reservation_id)
 
 
@@ -1887,10 +2029,12 @@ async def _dispatch_chat_completion(
     req_id: str,
     started: float,
     reservation_id: str | None = None,
+    selected_account_id: str | None = None,
 ) -> Response:
 
     if not payload.get("stream"):
         try:
+            db.mark_reservation_dispatched(settings.db_path, reservation_id)
             async with _upstream_client() as client:
                 is_openrouter_path = (
                     not requested_model.startswith("custom:")
@@ -1902,6 +2046,7 @@ async def _dispatch_chat_completion(
                     requested_model=requested_model,
                     is_paid=is_paid,
                 ) as gen_ai_span:
+                    db.mark_reservation_dispatched(settings.db_path, reservation_id)
                     resp = await client.post(url, headers=headers, json=payload)
                     if resp.status_code in _TRANSIENT_STATUS_CODES and fallbacks:
                         model_cooldown.record_failure(payload["model"])
@@ -1916,7 +2061,21 @@ async def _dispatch_chat_completion(
                     otel.record_final_response(
                         gen_ai_span, status_code=resp.status_code, data=final_data
                     )
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            if selected_account_id:
+                stage = "timeout" if isinstance(exc, httpx.TimeoutException) else "pre_dispatch"
+                failure = meta_router.classify_provider_failure(stage=stage)
+                if failure.health_status != "healthy":
+                    provider_pool.record_health_observation(
+                        settings.db_path,
+                        selected_account_id,
+                        provider_pool.HealthObservation(
+                            health_status=failure.health_status,  # type: ignore[arg-type]
+                            cooldown_until=failure.cooldown_until,
+                            last_error_code=None,
+                            updated_at=datetime.now(timezone.utc).isoformat(),
+                        ),
+                    )
             model_cooldown.record_failure(payload["model"])
             if settings.ollama_base_url.strip() and requested_model in {
                 "router/autocomplete",
@@ -1932,6 +2091,26 @@ async def _dispatch_chat_completion(
             raise
         latency_ms = int((time.monotonic() - started) * 1000)
         if resp.status_code >= 400:
+            if selected_account_id and resp.status_code in {401, 402, 403, 429}:
+                retry_after_raw = resp.headers.get("retry-after")
+                retry_after_sec: int | None = None
+                if retry_after_raw and retry_after_raw.strip().isdigit():
+                    retry_after_sec = int(retry_after_raw.strip())
+                failure = meta_router.classify_provider_failure(
+                    status_code=resp.status_code,
+                    retry_after_seconds=retry_after_sec,
+                )
+                if failure.health_status != "healthy":
+                    provider_pool.record_health_observation(
+                        settings.db_path,
+                        selected_account_id,
+                        provider_pool.HealthObservation(
+                            health_status=failure.health_status,  # type: ignore[arg-type]
+                            cooldown_until=failure.cooldown_until,
+                            last_error_code=resp.status_code,
+                            updated_at=datetime.now(timezone.utc).isoformat(),
+                        ),
+                    )
             if resp.status_code in _TRANSIENT_STATUS_CODES or resp.status_code in {429, 500}:
                 model_cooldown.record_failure(payload["model"])
             if (
@@ -1960,6 +2139,7 @@ async def _dispatch_chat_completion(
         data = resp.json()
         actual = data.get("model", payload["model"])
         model_cooldown.record_success(actual)
+        has_usage = isinstance(data.get("usage"), dict)
         _record_usage(
             requested_model=requested_model,
             primary_model=payload["model"],
@@ -1970,12 +2150,24 @@ async def _dispatch_chat_completion(
             status=resp.status_code,
             tags=tags,
             generation_id=data.get("id"),
+            cost_status=(
+                "unknown_cost"
+                if (is_paid and not has_usage)
+                else ("zero_confirmed" if not is_paid else "known")
+            ),
         )
         resp_headers: dict[str, str] = {"X-Request-Id": req_id}
         if loop_action_header:
             set_dual_compat_header(resp_headers, "Loop-Action", loop_action_header)
         if redacted_count > 0:
             set_dual_compat_header(resp_headers, "Secrets-Redacted", str(redacted_count))
+        if is_paid and reservation_id is not None and not has_usage:
+            # Missing usage on a billable 200 response: mark durable unknown_cost hold.
+            db.mark_reservation_unknown_cost(
+                settings.db_path, reservation_id, note="missing_usage_200"
+            )
+            resp_headers["X-CVSTHRA-Cost-Status"] = "unknown_cost"
+            return JSONResponse(status_code=resp.status_code, content=data, headers=resp_headers)
         return JSONResponse(status_code=resp.status_code, content=data, headers=resp_headers)
 
     async def stream_openrouter() -> AsyncIterator[bytes]:
@@ -1986,6 +2178,7 @@ async def _dispatch_chat_completion(
         status_code = 200
         recorded = False
         try:
+            db.mark_reservation_dispatched(settings.db_path, reservation_id)
             async with _upstream_client() as client:
                 target_payload = payload
                 async with client.stream("POST", url, headers=headers, json=target_payload) as resp:
@@ -2018,6 +2211,21 @@ async def _dispatch_chat_completion(
                     else:
                         status_code = resp.status_code
                         if resp.status_code >= 400:
+                            if selected_account_id and resp.status_code in {401, 402, 403, 429}:
+                                failure = meta_router.classify_provider_failure(
+                                    status_code=resp.status_code,
+                                )
+                                if failure.health_status != "healthy":
+                                    provider_pool.record_health_observation(
+                                        settings.db_path,
+                                        selected_account_id,
+                                        provider_pool.HealthObservation(
+                                            health_status=failure.health_status,  # type: ignore[arg-type]
+                                            cooldown_until=failure.cooldown_until,
+                                            last_error_code=resp.status_code,
+                                            updated_at=datetime.now(timezone.utc).isoformat(),
+                                        ),
+                                    )
                             err_bytes = await resp.aread()
                             yield err_bytes
                             return
@@ -2059,8 +2267,21 @@ async def _dispatch_chat_completion(
                     status=499 if status_code == 200 else status_code,
                     tags=tags,
                     generation_id=generation_id,
+                    cost_status=(
+                        "unknown_cost"
+                        if (is_paid and status_code < 400 and final_usage is None)
+                        else "known"
+                    ),
                 )
-            db.release_budget_reservation(settings.db_path, reservation_id)
+            # Release only on >=400 rejection or completed stream with usage (or free route).
+            confirmed_non_billable = status_code >= 400
+            settled_with_usage = recorded and (final_usage is not None or not is_paid)
+            if confirmed_non_billable or settled_with_usage:
+                db.release_budget_reservation(settings.db_path, reservation_id)
+            elif is_paid and reservation_id is not None:
+                db.mark_reservation_unknown_cost(
+                    settings.db_path, reservation_id, note="partial_or_unmetered_stream"
+                )
 
     resp_headers: dict[str, str] = {"X-Request-Id": req_id}
     if loop_action_header:
