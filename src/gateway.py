@@ -1914,6 +1914,8 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
             if custom_key:
                 headers["Authorization"] = f"Bearer {custom_key}"
             payload = {**payload, "model": resolved_model}
+            for k in ("models", "route", "provider", "plugins"):
+                payload.pop(k, None)
             fallbacks = []
 
     reservation_id: str | None = None
@@ -2001,7 +2003,21 @@ async def _dispatch_chat_completion(
                     otel.record_final_response(
                         gen_ai_span, status_code=resp.status_code, data=final_data
                     )
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            if selected_account_id:
+                stage = "timeout" if isinstance(exc, httpx.TimeoutException) else "pre_dispatch"
+                failure = meta_router.classify_provider_failure(stage=stage)
+                if failure.health_status != "healthy":
+                    provider_pool.record_health_observation(
+                        settings.db_path,
+                        selected_account_id,
+                        provider_pool.HealthObservation(
+                            health_status=failure.health_status,  # type: ignore[arg-type]
+                            cooldown_until=failure.cooldown_until,
+                            last_error_code=None,
+                            updated_at=datetime.now(timezone.utc).isoformat(),
+                        ),
+                    )
             model_cooldown.record_failure(payload["model"])
             if settings.ollama_base_url.strip() and requested_model in {
                 "router/autocomplete",
@@ -2123,6 +2139,21 @@ async def _dispatch_chat_completion(
                     else:
                         status_code = resp.status_code
                         if resp.status_code >= 400:
+                            if selected_account_id and resp.status_code in {401, 402, 403, 429}:
+                                failure = meta_router.classify_provider_failure(
+                                    status_code=resp.status_code,
+                                )
+                                if failure.health_status != "healthy":
+                                    provider_pool.record_health_observation(
+                                        settings.db_path,
+                                        selected_account_id,
+                                        provider_pool.HealthObservation(
+                                            health_status=failure.health_status,  # type: ignore[arg-type]
+                                            cooldown_until=failure.cooldown_until,
+                                            last_error_code=resp.status_code,
+                                            updated_at=datetime.now(timezone.utc).isoformat(),
+                                        ),
+                                    )
                             err_bytes = await resp.aread()
                             yield err_bytes
                             return

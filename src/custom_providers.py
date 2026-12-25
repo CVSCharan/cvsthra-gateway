@@ -96,6 +96,11 @@ def upsert_provider(
     clean_url = base_url.strip().rstrip("/")
     if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
         raise ValueError("base_url must start with http:// or https://")
+    from urllib.parse import urlparse
+
+    parsed_host = (urlparse(clean_url).hostname or "").strip().lower()
+    if parsed_host == "metadata.google.internal" or parsed_host.startswith("169.254."):
+        raise ValueError("base_url must not target cloud metadata endpoints")
 
     fmt = api_format.strip().lower() or "openai"
     if fmt not in _VALID_FORMATS:

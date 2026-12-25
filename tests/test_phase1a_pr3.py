@@ -439,3 +439,164 @@ def test_meta_router_timeout_does_not_retry_duplicate_dispatch(tmp_path: Path, m
             json={"model": "router/auto", "messages": [{"role": "user", "content": "hi"}]},
         )
     assert calls == 1
+    accts = {a.id: a for a in provider_pool.list_provider_accounts_sanitized(db_path)}
+    assert accts["custom:slow"].health is not None
+    assert accts["custom:slow"].health.health_status == "degraded"
+
+
+def test_explicit_model_preservation_and_allowlist_and_unknown_quota() -> None:
+    """Explicit models, provider allowlists, and strict unknown-quota gates are deterministic."""
+    accounts = [
+        _acct("ol:local", provider="ollama", billing_class="local_inference", priority=1),
+        _acct("or:free", provider="openrouter", billing_class="free_inference", priority=10),
+        _acct("or:paid", provider="openrouter", billing_class="byok", priority=1),
+    ]
+    explicit_req = meta_router.RoutingRequest(
+        requested_model="openai/gpt-4o-mini",
+        free_only=False,
+        paid_fallback_permitted=True,
+    )
+    d_explicit = meta_router.select_route(explicit_req, accounts, now=_NOW)
+    assert d_explicit.selected_model == "openai/gpt-4o-mini"
+
+    allow_req = meta_router.RoutingRequest(allowed_providers=["openrouter"], free_only=True)
+    d_allow = meta_router.select_route(allow_req, accounts, now=_NOW)
+    assert d_allow.selected_account_id == "or:free"
+    assert any(r.reason_code == "provider_not_allowed" for r in d_allow.rejections)
+
+    strict_q = meta_router.RoutingRequest(allow_unknown_quota=False)
+    d_strict = meta_router.select_route(strict_q, accounts, now=_NOW)
+    assert d_strict.selected_account_id == "ol:local"
+    assert any(r.reason_code == "quota_unknown_disallowed" for r in d_strict.rejections)
+
+
+def test_credential_free_ollama_and_legacy_orp_header_and_ssrf_guard(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Credential-free Ollama, legacy X-ORP-Meta-Router header, and metadata SSRF guard work."""
+    import httpx
+    import pytest
+
+    from src import custom_providers
+
+    db_path = tmp_path / "ollama_ssrf.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+    monkeypatch.setattr(gateway.settings, "ollama_base_url", "http://127.0.0.1:11434/v1")
+
+    with pytest.raises(ValueError, match="metadata"):
+        custom_providers.upsert_provider(
+            gateway.settings,
+            provider_id="badmeta",
+            name="Bad",
+            base_url="http://169.254.169.254/latest/meta-data",
+            models=["m1"],
+            api_key="test-cred",
+            env_path=False,
+        )
+
+    with db.get_connection(db_path) as conn:
+        provider_pool._upsert_account_row(
+            conn,
+            account_id="ollama:local",
+            provider="ollama",
+            auth_type="cli_session",
+            billing_class="local_inference",
+            label="Ollama Local",
+            priority=5,
+            status="active",
+            credential_ref="none:ollama",
+            source="sync:ollama_local",
+            now_iso=_NOW.isoformat(),
+        )
+
+    def _ollama_handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url).startswith("http://127.0.0.1:11434/v1/chat/completions")
+        return httpx.Response(
+            200,
+            json={
+                "id": "ol-1",
+                "model": "qwen2.5-coder:7b",
+                "choices": [{"message": {"role": "assistant", "content": "local ok"}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+            },
+        )
+
+    monkeypatch.setattr(
+        gateway.app.state,
+        "upstream_transport",
+        httpx.MockTransport(_ollama_handler),
+        raising=False,
+    )
+    client = TestClient(gateway.app)
+    res = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key", "X-ORP-Meta-Router": "1"},
+        json={"model": "router/auto", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert res.status_code == 200
+    assert res.json()["choices"][0]["message"]["content"] == "local ok"
+
+
+def test_streaming_error_records_scoped_health_and_releases_budget(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Streaming upstream 429 updates scoped account health and never leaks budget reservation."""
+    import httpx
+
+    from src import custom_providers
+
+    db_path = tmp_path / "stream_err.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+
+    custom_providers.upsert_provider(
+        gateway.settings,
+        provider_id="s1",
+        name="Stream1",
+        base_url="https://s1.example.invalid/v1",
+        models=["s1-model"],
+        api_key="test-s1-cred",
+        env_path=False,
+    )
+    with db.get_connection(db_path) as conn:
+        provider_pool._upsert_account_row(
+            conn,
+            account_id="custom:s1",
+            provider="s1",
+            auth_type="api_key",
+            billing_class="free_inference",
+            label="Stream1",
+            priority=1,
+            status="active",
+            credential_ref="env:ORP_PROVIDER_S1_KEY",
+            source="manual",
+            now_iso=_NOW.isoformat(),
+        )
+
+    def _stream_429(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": {"message": "rate limited"}})
+
+    monkeypatch.setattr(
+        gateway.app.state, "upstream_transport", httpx.MockTransport(_stream_429), raising=False
+    )
+    client = TestClient(gateway.app)
+    res = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key", "X-CVSTHRA-Meta-Router": "1"},
+        json={
+            "model": "router/auto",
+            "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert res.status_code == 200
+    assert "rate limited" in res.text
+    accts = {a.id: a for a in provider_pool.list_provider_accounts_sanitized(db_path)}
+    assert accts["custom:s1"].health is not None
+    assert accts["custom:s1"].health.health_status == "cooldown"
+    assert db.get_month_spend(db_path) == 0.0
