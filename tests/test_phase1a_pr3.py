@@ -508,7 +508,7 @@ def test_credential_free_ollama_and_legacy_orp_header_and_ssrf_guard(
             priority=5,
             status="active",
             credential_ref="none:ollama",
-            source="sync:ollama_local",
+            source="env",
             now_iso=_NOW.isoformat(),
         )
 
