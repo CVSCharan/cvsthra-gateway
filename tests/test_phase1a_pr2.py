@@ -20,15 +20,15 @@ def test_sqlite_v2_fresh_v0_v1_concurrent_and_rollback(tmp_path: Path, monkeypat
     # 1. Fresh DB -> v2 + idempotent repeat
     fresh = tmp_path / "fresh.db"
     db.init_db(fresh)
-    assert db.get_schema_version(fresh) == 2
+    assert db.get_schema_version(fresh) == db.CURRENT_SCHEMA_VERSION
     db.init_db(fresh)
-    assert db.get_schema_version(fresh) == 2
+    assert db.get_schema_version(fresh) == db.CURRENT_SCHEMA_VERSION
 
     # 2. Concurrent initialization
     conc = tmp_path / "concurrent.db"
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(lambda _: db.init_db(conc), range(8)))
-    assert db.get_schema_version(conc) == 2
+    assert db.get_schema_version(conc) == db.CURRENT_SCHEMA_VERSION
 
     # 3. Legacy v0 -> v2 preserves data
     v0 = tmp_path / "v0.db"
@@ -39,7 +39,7 @@ def test_sqlite_v2_fresh_v0_v1_concurrent_and_rollback(tmp_path: Path, monkeypat
         )
         c.execute("INSERT INTO budget_state VALUES ('2026-12', 3.5, 10.0, 15.0, 'now')")
     db.init_db(v0)
-    assert db.get_schema_version(v0) == 2
+    assert db.get_schema_version(v0) == db.CURRENT_SCHEMA_VERSION
     assert db.get_month_spend(v0, month="2026-12") == 3.5
 
     # 4. Existing v1 -> v2 + mid-migration failure rollback keeps v1
@@ -59,7 +59,7 @@ def test_sqlite_v2_fresh_v0_v1_concurrent_and_rollback(tmp_path: Path, monkeypat
     monkeypatch.undo()
 
     db.init_db(v1)
-    assert db.get_schema_version(v1) == 2
+    assert db.get_schema_version(v1) == db.CURRENT_SCHEMA_VERSION
 
     # 5. Future unsupported version v99 rejected without mutation
     with sqlite3.connect(v1) as c:

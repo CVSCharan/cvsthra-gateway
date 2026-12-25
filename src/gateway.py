@@ -282,12 +282,12 @@ _DEFAULT_ESTIMATE_OUTPUT_TOKENS = 4096
 _DEFAULT_ESTIMATE_USD_PER_M = 5.0  # conservative ceiling when a model is not in the snapshot
 
 
-def _estimate_request_cost_usd(payload: dict[str, Any]) -> float:
-    """Conservative pre-dispatch cost estimate for an atomic budget reservation.
+def _estimate_request_cost_usd(payload: dict[str, Any]) -> tuple[float, bool]:
+    """Pre-dispatch cost estimate for an atomic budget reservation.
 
-    Uses the cached Master Brain snapshot for per-1M pricing of the primary model and
-    the worst case of its fallbacks; unknown models use a conservative ceiling. Input
-    tokens are estimated from UTF-8 bytes (1.5x) and output is bounded by max_tokens.
+    Uses the cached Master Brain snapshot for per-1M pricing of the primary model.
+    Returns (estimated_usd, pricing_known). When pricing_known is False, the default
+    estimate is a fallback heuristic only — not a guaranteed provider ceiling.
     """
     prompt_bytes = len(json.dumps(payload.get("messages") or []).encode("utf-8"))
     input_tokens = int(prompt_bytes * 1.5) + 64
@@ -298,6 +298,7 @@ def _estimate_request_cost_usd(payload: dict[str, Any]) -> float:
     max_out = max(1, min(max_out, _DEFAULT_ESTIMATE_OUTPUT_TOKENS))
 
     in_per_m = out_per_m = _DEFAULT_ESTIMATE_USD_PER_M
+    pricing_known = False
     snapshot = master_brain.get_master_brain_snapshot(settings)
     if isinstance(snapshot, dict):
         entries: dict[str, dict[str, Any]] = {}
@@ -306,11 +307,14 @@ def _estimate_request_cost_usd(payload: dict[str, Any]) -> float:
                 if isinstance(m, dict) and m.get("id"):
                     entries[str(m["id"])] = m
         primary = entries.get(str(payload.get("model")))
-        if primary:
-            in_per_m = float(primary.get("prompt_usd_1m") or _DEFAULT_ESTIMATE_USD_PER_M)
-            out_per_m = float(primary.get("completion_usd_1m") or _DEFAULT_ESTIMATE_USD_PER_M)
+        if primary and (
+            primary.get("prompt_usd_1m") is not None or primary.get("completion_usd_1m") is not None
+        ):
+            in_per_m = float(primary.get("prompt_usd_1m") or 0.0)
+            out_per_m = float(primary.get("completion_usd_1m") or 0.0)
+            pricing_known = True
     est = (input_tokens / 1_000_000) * in_per_m + (max_out / 1_000_000) * out_per_m
-    return round(est, 6)
+    return round(est, 6), pricing_known
 
 
 def _resolve_payload(body: dict[str, Any]) -> tuple[dict[str, Any], str, bool, list[str]]:
@@ -469,6 +473,7 @@ def _record_usage(
     status: int,
     tags: dict[str, str | None],
     generation_id: str | None = None,
+    cost_status: str = "known",
 ) -> None:
     """Persist metadata-only FinOps telemetry in SQLite."""
     usage = usage or {}
@@ -509,6 +514,7 @@ def _record_usage(
         generation_id=generation_id,
         soft_alert_usd=settings.soft_alert_usd,
         hard_cap_usd=settings.monthly_cap_usd,
+        cost_status=cost_status,
     )
 
 
@@ -1935,8 +1941,24 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
             fallbacks = []
 
     reservation_id: str | None = None
+    strict_budget = (
+        bool(body.get("strict_budget"))
+        or (
+            resolve_compat_header(request.headers, "X-CVSTHRA-Strict-Budget", "X-ORP-Strict-Budget")
+            or ""
+        ).strip()
+        == "1"
+    )
     if is_paid:
-        estimated = _estimate_request_cost_usd(payload)
+        estimated, pricing_known = _estimate_request_cost_usd(payload)
+        if strict_budget and not pricing_known:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Unknown model pricing for '{payload.get('model')}' under strict_budget; "
+                    "select a model with verified pricing or disable strict_budget."
+                ),
+            )
         reservation_id = db.reserve_budget(
             settings.db_path,
             amount_usd=estimated,
@@ -1977,9 +1999,12 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
         # Confirmed pre-dispatch connection failure: release reservation.
         raise
     except httpx.HTTPError:
-        # Post-connect / timeout error may be billable upstream; retain conservative hold.
+        # Post-connect / timeout error may be billable upstream; mark durable unknown_cost hold.
         if is_paid and reservation_id is not None:
             keep_ambiguous_hold = True
+            db.mark_reservation_unknown_cost(
+                settings.db_path, reservation_id, note="ambiguous_http_error"
+            )
         raise
     finally:
         if not payload.get("stream") and not keep_ambiguous_hold:
@@ -2109,6 +2134,7 @@ async def _dispatch_chat_completion(
         data = resp.json()
         actual = data.get("model", payload["model"])
         model_cooldown.record_success(actual)
+        has_usage = isinstance(data.get("usage"), dict)
         _record_usage(
             requested_model=requested_model,
             primary_model=payload["model"],
@@ -2119,14 +2145,22 @@ async def _dispatch_chat_completion(
             status=resp.status_code,
             tags=tags,
             generation_id=data.get("id"),
+            cost_status=(
+                "unknown_cost"
+                if (is_paid and not has_usage)
+                else ("zero_confirmed" if not is_paid else "known")
+            ),
         )
         resp_headers: dict[str, str] = {"X-Request-Id": req_id}
         if loop_action_header:
             set_dual_compat_header(resp_headers, "Loop-Action", loop_action_header)
         if redacted_count > 0:
             set_dual_compat_header(resp_headers, "Secrets-Redacted", str(redacted_count))
-        if is_paid and reservation_id is not None and not isinstance(data.get("usage"), dict):
-            # Missing usage on a billable 200 response: retain conservative reservation hold.
+        if is_paid and reservation_id is not None and not has_usage:
+            # Missing usage on a billable 200 response: mark durable unknown_cost hold.
+            db.mark_reservation_unknown_cost(
+                settings.db_path, reservation_id, note="missing_usage_200"
+            )
             resp_headers["X-CVSTHRA-Cost-Status"] = "unknown_cost"
             return JSONResponse(status_code=resp.status_code, content=data, headers=resp_headers)
         return JSONResponse(status_code=resp.status_code, content=data, headers=resp_headers)
@@ -2227,12 +2261,21 @@ async def _dispatch_chat_completion(
                     status=499 if status_code == 200 else status_code,
                     tags=tags,
                     generation_id=generation_id,
+                    cost_status=(
+                        "unknown_cost"
+                        if (is_paid and status_code < 400 and final_usage is None)
+                        else "known"
+                    ),
                 )
             # Release only on >=400 rejection or completed stream with usage (or free route).
             confirmed_non_billable = status_code >= 400
             settled_with_usage = recorded and (final_usage is not None or not is_paid)
             if confirmed_non_billable or settled_with_usage:
                 db.release_budget_reservation(settings.db_path, reservation_id)
+            elif is_paid and reservation_id is not None:
+                db.mark_reservation_unknown_cost(
+                    settings.db_path, reservation_id, note="partial_or_unmetered_stream"
+                )
 
     resp_headers: dict[str, str] = {"X-Request-Id": req_id}
     if loop_action_header:

@@ -933,3 +933,109 @@ def test_validate_endpoint_destination_blocks_dns_to_metadata(monkeypatch) -> No
     )
     with pytest.raises(ValueError, match="blocked link-local/metadata IP"):
         custom_providers.validate_endpoint_destination("https://rebind.example.invalid/v1")
+
+
+def test_schema_v3_unknown_cost_survives_expiry_restart_and_reconciles_idempotently(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """unknown_cost holds survive 1h pruning & restarts, count against cap, and settle once."""
+    import sqlite3
+
+    db_path = tmp_path / "v3_reconcile.db"
+    # Simulate existing v2 database before v3 migration
+    with db.get_connection(db_path) as conn:
+        db._apply_v1_schema(conn)
+        db._apply_v2_schema(conn)
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+    assert db.get_schema_version(db_path) == 2
+
+    # Verify failed v3 migration rolls back cleanly to v2
+    def _boom(_conn) -> None:
+        raise RuntimeError("v3 failed")
+
+    monkeypatch.setattr(db, "_apply_v3_schema", _boom)
+    import pytest
+
+    with pytest.raises(RuntimeError, match="v3 failed"):
+        db.init_db(db_path)
+    assert db.get_schema_version(db_path) == 2
+    monkeypatch.undo()
+
+    # Successful upgrade to v3
+    db.init_db(db_path)
+    assert db.get_schema_version(db_path) == 3
+
+    # Create an active stale reservation (undispatched) and an unknown_cost stale reservation
+    active_stale = db.reserve_budget(db_path, amount_usd=0.25, soft_alert_usd=0.8, hard_cap_usd=1.0)
+    unknown_hold = db.reserve_budget(db_path, amount_usd=0.60, soft_alert_usd=0.8, hard_cap_usd=1.0)
+    assert active_stale is not None and unknown_hold is not None
+    db.mark_reservation_unknown_cost(db_path, unknown_hold, note="partial_stream_499")
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("UPDATE budget_reservations SET created_at = '2000-01-01T00:00:00+00:00'")
+        raw.commit()
+
+    # 1h pruning removes active_stale ONLY; unknown_cost survives!
+    removed = db.prune_stale_budget_reservations(db_path, older_than_seconds=3600)
+    assert removed == 1
+
+    # Simulated restart: init_db + reserve_budget still sees $0.60 unknown_cost hold.
+    db.init_db(db_path)
+    assert db.reserve_budget(db_path, amount_usd=0.50, soft_alert_usd=0.8, hard_cap_usd=1.0) is None
+
+    # Idempotent reconciliation: settles $0.45 once; second call is a no-op
+    assert db.reconcile_budget_reservation(
+        db_path, unknown_hold, actual_cost_usd=0.45, note="openrouter_invoice"
+    )
+    assert not db.reconcile_budget_reservation(
+        db_path, unknown_hold, actual_cost_usd=0.45, note="duplicate_retry"
+    )
+    assert db.get_month_spend(db_path) == 0.45
+
+
+def test_strict_budget_rejects_unknown_pricing_but_allows_verified_free_or_priced(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """strict_budget=True rejects unpriced paid models rather than trusting fallback estimates."""
+    import httpx
+
+    db_path = tmp_path / "strict_price.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+    monkeypatch.setattr(gateway.settings, "openrouter_api_key", "test-or-key")
+    monkeypatch.setattr(gateway.master_brain, "get_master_brain_snapshot", lambda _s: {})
+
+    client = TestClient(gateway.app)
+    res_unknown = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key", "X-CVSTHRA-Strict-Budget": "1"},
+        json={"model": "openai/unpriced-model", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert res_unknown.status_code == 400
+    assert "Unknown model pricing" in res_unknown.json()["detail"]
+
+    # Verified :free model still succeeds under strict_budget
+    monkeypatch.setattr(
+        gateway.app.state,
+        "upstream_transport",
+        httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={
+                    "id": "g-free",
+                    "model": "qwen/qwen3:free",
+                    "choices": [{"message": {"role": "assistant", "content": "free ok"}}],
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4},
+                },
+            )
+        ),
+        raising=False,
+    )
+    res_free = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key", "X-CVSTHRA-Strict-Budget": "1"},
+        json={"model": "qwen/qwen3:free", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert res_free.status_code == 200
