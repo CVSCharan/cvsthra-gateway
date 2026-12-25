@@ -600,3 +600,185 @@ def test_streaming_error_records_scoped_health_and_releases_budget(
     assert accts["custom:s1"].health is not None
     assert accts["custom:s1"].health.health_status == "cooldown"
     assert db.get_month_spend(db_path) == 0.0
+
+
+def test_free_only_policy_blocks_byok_and_selected_route_pricing_reserves_budget(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """routing_policy='free_only' blocks byok; selected-route pricing drives reserve_budget."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import httpx
+
+    from src import custom_providers
+
+    db_path = tmp_path / "fin_ctrl.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+    monkeypatch.setattr(gateway.settings, "monthly_cap_usd", 1.0)
+
+    custom_providers.upsert_provider(
+        gateway.settings,
+        provider_id="paidp",
+        name="Paid Provider",
+        base_url="https://paidp.example.invalid/v1",
+        models=["paid-model"],
+        api_key="test-paid-cred",
+        env_path=False,
+    )
+    with db.get_connection(db_path) as conn:
+        provider_pool._upsert_account_row(
+            conn,
+            account_id="custom:paidp",
+            provider="paidp",
+            auth_type="api_key",
+            billing_class="byok",
+            label="Paid BYOK",
+            priority=1,
+            status="active",
+            credential_ref="env:ORP_PROVIDER_PAIDP_KEY",
+            source="manual",
+            now_iso=_NOW.isoformat(),
+        )
+
+    client = TestClient(gateway.app)
+    blocked = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key"},
+        json={
+            "model": "router/auto",
+            "routing_policy": "free_only",
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert blocked.status_code == 503
+    assert "No eligible provider route" in blocked.json()["detail"]
+
+    # Now permit paid fallback via free_first and verify selected model's pricing is reserved
+    observed_amounts: list[float] = []
+    orig_reserve = db.reserve_budget
+
+    def _spy_reserve(path: Path, **kwargs):
+        observed_amounts.append(float(kwargs["amount_usd"]))
+        return orig_reserve(path, **kwargs)
+
+    monkeypatch.setattr(db, "reserve_budget", _spy_reserve)
+    monkeypatch.setattr(
+        gateway.master_brain,
+        "get_master_brain_snapshot",
+        lambda _s: {
+            "categories": {
+                "coding": {
+                    "catalog": [
+                        {
+                            "id": "paid-model",
+                            "prompt_usd_1m": 10.0,
+                            "completion_usd_1m": 50.0,
+                        }
+                    ]
+                }
+            }
+        },
+    )
+    monkeypatch.setattr(
+        gateway.app.state,
+        "upstream_transport",
+        httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={
+                    "id": "g-paid",
+                    "model": "paid-model",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                },
+            )
+        ),
+        raising=False,
+    )
+    ok = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key"},
+        json={
+            "model": "router/auto",
+            "routing_policy": "free_first",
+            "max_tokens": 1000,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert ok.status_code == 200
+    assert len(observed_amounts) == 1
+    # 1000 output tokens at $50/1M = $0.05 + prompt estimate
+    assert observed_amounts[0] >= 0.05
+
+    # Concurrent budget reservations cannot exceed hard_cap_usd=1.0
+    conc_db = tmp_path / "conc_budget.db"
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(
+            pool.map(
+                lambda _: orig_reserve(
+                    conc_db, amount_usd=0.4, soft_alert_usd=0.8, hard_cap_usd=1.0
+                ),
+                range(8),
+            )
+        )
+    assert sum(1 for r in results if r is not None) == 2
+
+
+def test_ssrf_variants_and_unicode_scanner_dist_bypass_guard(tmp_path: Path, monkeypatch) -> None:
+    """SSRF blocks hex/IPv4-mapped metadata & userinfo; scanner still inspects src/dist."""
+    import subprocess
+
+    import pytest
+
+    from src import custom_providers
+
+    monkeypatch.setattr(gateway.settings, "data_dir", tmp_path)
+
+    # Link-local / metadata variants blocked
+    for bad_url in (
+        "http://0xa9fea9fe/v1",
+        "http://[::ffff:169.254.169.254]/v1",
+        "http://metadata.google.internal/v1",
+        "http://user:pass@127.0.0.1:11434/v1",
+    ):
+        with pytest.raises(ValueError):
+            custom_providers.upsert_provider(
+                gateway.settings,
+                provider_id="ssrf",
+                name="Bad",
+                base_url=bad_url,
+                models=["m1"],
+                api_key="test-cred",
+                env_path=False,
+            )
+
+    # Localhost inference remains explicitly permitted
+    local_cfg = custom_providers.upsert_provider(
+        gateway.settings,
+        provider_id="local_ok",
+        name="Local OK",
+        base_url="http://127.0.0.1:11434/v1",
+        models=["qwen2.5-coder:7b"],
+        api_key="test-cred",
+        env_path=False,
+    )
+    assert local_cfg["base_url"] == "http://127.0.0.1:11434/v1"
+
+    # Verify check-unicode-safety.js catches invisible char in src/dist/evil.py
+    scan_root = tmp_path / "scan_repo"
+    evil_file = scan_root / "src" / "dist" / "evil.py"
+    evil_file.parent.mkdir(parents=True)
+    evil_file.write_text('x = "hidden\u200bchar"\n', encoding="utf-8")
+    scanner = (
+        Path(__file__).resolve().parents[1] / "engineering" / "security" / "check-unicode-safety.js"
+    )
+    proc = subprocess.run(
+        ["node", str(scanner), "--root", str(scan_root)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "evil.py" in proc.stdout + proc.stderr

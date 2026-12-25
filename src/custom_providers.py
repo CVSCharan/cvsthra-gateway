@@ -96,10 +96,33 @@ def upsert_provider(
     clean_url = base_url.strip().rstrip("/")
     if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
         raise ValueError("base_url must start with http:// or https://")
+    import ipaddress
+    import socket
     from urllib.parse import urlparse
 
-    parsed_host = (urlparse(clean_url).hostname or "").strip().lower()
-    if parsed_host == "metadata.google.internal" or parsed_host.startswith("169.254."):
+    parsed = urlparse(clean_url)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("base_url must not contain embedded credentials")
+    parsed_host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not parsed_host:
+        raise ValueError("base_url must include a valid hostname")
+    if parsed_host in {"metadata.google.internal", "metadata.goog"}:
+        raise ValueError("base_url must not target cloud metadata endpoints")
+
+    def _is_link_local_or_metadata_ip(host_str: str) -> bool:
+        try:
+            ip_obj = ipaddress.ip_address(host_str)
+        except ValueError:
+            try:
+                packed = socket.inet_aton(host_str)
+                ip_obj = ipaddress.ip_address(packed)
+            except OSError:
+                return False
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        return ip_obj.is_link_local or str(ip_obj) == "fd00:ec2::254"
+
+    if _is_link_local_or_metadata_ip(parsed_host):
         raise ValueError("base_url must not target cloud metadata endpoints")
 
     fmt = api_format.strip().lower() or "openai"

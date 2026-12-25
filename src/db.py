@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -120,13 +122,26 @@ def current_utc_month() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m")
 
 
+_DB_INIT_LOCK = threading.RLock()
+
+
 def get_connection(db_path: Path) -> sqlite3.Connection:
     """Open an embedded SQLite connection configured with WAL mode."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=15.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000;")
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=15000;")
+    mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+    if mode_row is None or str(mode_row[0]).lower() != "wal":
+        with _DB_INIT_LOCK:
+            for attempt in range(5):
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                    break
+                except sqlite3.OperationalError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     return conn
@@ -246,29 +261,30 @@ def _apply_v2_schema(conn: sqlite3.Connection) -> None:
 
 def init_db(db_path: Path) -> None:
     """Read schema version before mutation, reject newer DBs, and apply migrations atomically."""
-    conn = get_connection(db_path)
-    try:
-        version_row = conn.execute("PRAGMA user_version").fetchone()
-        version = int(version_row[0]) if version_row is not None else 0
-        if version > CURRENT_SCHEMA_VERSION:
-            raise RuntimeError(
-                f"Unsupported database schema version {version} > {CURRENT_SCHEMA_VERSION}; "
-                f"upgrade orp-gateway before opening {db_path}"
-            )
-        if version == CURRENT_SCHEMA_VERSION:
-            return
-        conn.execute("BEGIN IMMEDIATE")
+    with _DB_INIT_LOCK:
+        conn = get_connection(db_path)
         try:
-            if version < 1:
-                _apply_v1_schema(conn)
-            if version < 2:
-                _apply_v2_schema(conn)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-    finally:
-        conn.close()
+            version_row = conn.execute("PRAGMA user_version").fetchone()
+            version = int(version_row[0]) if version_row is not None else 0
+            if version > CURRENT_SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"Unsupported database schema version {version} > {CURRENT_SCHEMA_VERSION}; "
+                    f"upgrade orp-gateway before opening {db_path}"
+                )
+            if version == CURRENT_SCHEMA_VERSION:
+                return
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if version < 1:
+                    _apply_v1_schema(conn)
+                if version < 2:
+                    _apply_v2_schema(conn)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        finally:
+            conn.close()
 
 
 def get_month_spend(

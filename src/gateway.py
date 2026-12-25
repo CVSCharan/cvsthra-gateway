@@ -420,14 +420,18 @@ def _openrouter_headers() -> dict[str, str]:
 async def _upstream_client() -> AsyncIterator[httpx.AsyncClient]:
     """Yield shared pooled AsyncClient in production, or isolated mock client in tests."""
     if app.state.upstream_transport is not None:
-        async with httpx.AsyncClient(timeout=120.0, transport=app.state.upstream_transport) as c:
+        async with httpx.AsyncClient(
+            timeout=120.0,
+            follow_redirects=False,
+            transport=app.state.upstream_transport,
+        ) as c:
             yield c
         return
     shared = getattr(app.state, "shared_client", None)
     if shared is not None and not shared.is_closed:
         yield shared
         return
-    async with httpx.AsyncClient(timeout=120.0) as c:
+    async with httpx.AsyncClient(timeout=120.0, follow_redirects=False) as c:
         yield c
 
 
@@ -1858,13 +1862,15 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
     meta_header = (
         resolve_compat_header(request.headers, "X-CVSTHRA-Meta-Router", "X-ORP-Meta-Router") or ""
     ).strip()
-    if meta_header == "1" or body.get("routing_policy") == "free_first":
+    routing_policy = str(body.get("routing_policy") or "").strip().lower()
+    if meta_header == "1" or routing_policy in {"free_first", "free_only"}:
+        force_free_only = routing_policy == "free_only" or not is_paid
         routing_req = meta_router.RoutingRequest(
             requested_model=str(body.get("model") or "router/auto"),
             required_capabilities=(["tools"] if routed_body.get("tools") else [])
             + (["streaming"] if routed_body.get("stream") else []),
-            free_only=not is_paid,
-            paid_fallback_permitted=bool(is_paid),
+            free_only=force_free_only,
+            paid_fallback_permitted=False if force_free_only else bool(is_paid),
             correlation_id=req_id,
         )
         accounts = provider_pool.list_provider_accounts_sanitized(settings.db_path)
