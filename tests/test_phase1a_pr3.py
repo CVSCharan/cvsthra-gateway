@@ -226,3 +226,216 @@ def test_execution_revalidation_blocks_before_budget_when_no_route(
     assert res.status_code == 503
     assert "No eligible provider route" in res.json()["detail"]
     assert db.get_month_spend(db_path) == 0.0
+
+
+def test_meta_router_binds_selected_custom_provider_at_execution(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When Meta Router selects custom:<id>, execution binds its URL, auth header, and model."""
+    from src import custom_providers
+
+    db_path = tmp_path / "bind.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+    monkeypatch.setattr(gateway.settings, "openrouter_api_key", "test-or-unused")
+
+    custom_providers.upsert_provider(
+        gateway.settings,
+        provider_id="alpha",
+        name="Alpha Free",
+        base_url="https://alpha.example.invalid/v1",
+        models=["alpha-free-model"],
+        api_key="test-alpha-cred",
+        env_path=False,
+    )
+    with db.get_connection(db_path) as conn:
+        provider_pool._upsert_account_row(
+            conn,
+            account_id="custom:alpha",
+            provider="alpha",
+            auth_type="api_key",
+            billing_class="free_inference",
+            label="Alpha Free",
+            priority=5,
+            status="active",
+            credential_ref="env:ORP_PROVIDER_ALPHA_KEY",
+            source="manual",
+            now_iso=_NOW.isoformat(),
+        )
+
+    import httpx
+
+    captured: list[dict[str, object]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured.append(
+            {
+                "url": str(request.url),
+                "json": json.loads(request.content.decode("utf-8")),
+                "headers": dict(request.headers),
+            }
+        )
+        return httpx.Response(
+            200,
+            json={
+                "id": "gen-1",
+                "model": "alpha-free-model",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+            },
+        )
+
+    monkeypatch.setattr(
+        gateway.app.state, "upstream_transport", httpx.MockTransport(_handler), raising=False
+    )
+    client = TestClient(gateway.app)
+    res = client.post(
+        "/v1/chat/completions",
+        headers={
+            "Authorization": "Bearer test-key",
+            "X-CVSTHRA-Meta-Router": "1",
+        },
+        json={"model": "router/auto", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert res.status_code == 200
+    assert len(captured) == 1
+    assert captured[0]["url"] == "https://alpha.example.invalid/v1/chat/completions"
+    assert captured[0]["headers"]["authorization"] == "Bearer test-alpha-cred"
+    assert captured[0]["json"]["model"] == "alpha-free-model"
+
+
+def test_meta_router_429_and_401_update_scoped_account_health_only(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Upstream 429/401 updates only the selected account's health without disabling siblings."""
+    from src import custom_providers
+
+    db_path = tmp_path / "health_scope.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+
+    for pid, prio in (("p1", 1), ("p2", 20)):
+        custom_providers.upsert_provider(
+            gateway.settings,
+            provider_id=pid,
+            name=pid.upper(),
+            base_url=f"https://{pid}.example.invalid/v1",
+            models=[f"{pid}-model"],
+            api_key=f"test-{pid}-cred",
+            env_path=False,
+        )
+        with db.get_connection(db_path) as conn:
+            provider_pool._upsert_account_row(
+                conn,
+                account_id=f"custom:{pid}",
+                provider=pid,
+                auth_type="api_key",
+                billing_class="free_inference",
+                label=pid,
+                priority=prio,
+                status="active",
+                credential_ref=f"env:ORP_PROVIDER_{pid.upper()}_KEY",
+                source="manual",
+                now_iso=_NOW.isoformat(),
+            )
+
+    import httpx
+
+    status_to_return = {"code": 429}
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        code = status_to_return["code"]
+        return httpx.Response(
+            code,
+            headers={"retry-after": "60"} if code == 429 else {},
+            json={"error": {"message": "upstream"}},
+        )
+
+    monkeypatch.setattr(
+        gateway.app.state, "upstream_transport", httpx.MockTransport(_handler), raising=False
+    )
+    client = TestClient(gateway.app)
+
+    r1 = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key", "X-CVSTHRA-Meta-Router": "1"},
+        json={"model": "router/auto", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r1.status_code == 429
+    accts_after_429 = {a.id: a for a in provider_pool.list_provider_accounts_sanitized(db_path)}
+    assert accts_after_429["custom:p1"].health is not None
+    assert accts_after_429["custom:p1"].health.health_status == "cooldown"
+    assert accts_after_429["custom:p2"].health is None
+
+    # Next request routes to p2; returning 401 marks only p2 auth_error.
+    status_to_return["code"] = 401
+    r2 = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key", "X-CVSTHRA-Meta-Router": "1"},
+        json={"model": "router/auto", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r2.status_code == 401
+    accts_after_401 = {a.id: a for a in provider_pool.list_provider_accounts_sanitized(db_path)}
+    assert accts_after_401["custom:p2"].health.health_status == "auth_error"
+    assert accts_after_401["custom:p1"].health.health_status == "cooldown"
+
+
+def test_meta_router_timeout_does_not_retry_duplicate_dispatch(tmp_path: Path, monkeypatch) -> None:
+    """Timeout during upstream dispatch must never trigger a duplicate upstream call."""
+    import httpx
+    import pytest
+
+    from src import custom_providers
+
+    db_path = tmp_path / "no_retry.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+
+    custom_providers.upsert_provider(
+        gateway.settings,
+        provider_id="slow",
+        name="Slow",
+        base_url="https://slow.example.invalid/v1",
+        models=["slow-model"],
+        api_key="test-slow-cred",
+        env_path=False,
+    )
+    with db.get_connection(db_path) as conn:
+        provider_pool._upsert_account_row(
+            conn,
+            account_id="custom:slow",
+            provider="slow",
+            auth_type="api_key",
+            billing_class="free_inference",
+            label="Slow",
+            priority=1,
+            status="active",
+            credential_ref="env:ORP_PROVIDER_SLOW_KEY",
+            source="manual",
+            now_iso=_NOW.isoformat(),
+        )
+
+    calls = 0
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(
+        gateway.app.state, "upstream_transport", httpx.MockTransport(_handler), raising=False
+    )
+    client = TestClient(gateway.app)
+    with pytest.raises(httpx.ReadTimeout):
+        client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer test-key", "X-CVSTHRA-Meta-Router": "1"},
+            json={"model": "router/auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+    assert calls == 1

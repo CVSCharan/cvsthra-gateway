@@ -12,6 +12,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -1853,6 +1854,7 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
     req_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
     started = time.monotonic()
 
+    selected_account_id: str | None = None
     meta_header = (
         resolve_compat_header(request.headers, "X-CVSTHRA-Meta-Router", "X-ORP-Meta-Router") or ""
     ).strip()
@@ -1872,6 +1874,7 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
                 status_code=503,
                 detail=f"No eligible provider route: {', '.join(decision.reason_codes)}",
             )
+        selected_account_id = decision.selected_account_id
         if decision.selected_provider == "ollama" and settings.ollama_base_url.strip():
             return await _forward_to_ollama(
                 payload=payload,
@@ -1880,6 +1883,38 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
                 started=started,
                 req_id=req_id,
             )
+        if not requested_model.startswith("custom:") and selected_account_id.startswith("custom:"):
+            custom_pid = selected_account_id.split(":", 1)[1].strip().lower()
+            configured = next(
+                (p for p in custom_providers.list_providers(settings) if p.get("id") == custom_pid),
+                None,
+            )
+            if configured is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Selected custom provider '{custom_pid}' is not configured",
+                )
+            candidate_models = configured.get("models") or []
+            sel_model = str(decision.selected_model or "")
+            target_model = (
+                sel_model
+                if sel_model and not sel_model.startswith("router/")
+                else (str(candidate_models[0]) if candidate_models else payload["model"])
+            )
+            try:
+                provider_cfg, resolved_model, custom_key = custom_providers.resolve_custom_target(
+                    f"custom:{custom_pid}/{target_model}",
+                    settings,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            base_url = str(provider_cfg.get("base_url") or "").rstrip("/")
+            url = f"{base_url}/chat/completions"
+            headers = {"Content-Type": "application/json"}
+            if custom_key:
+                headers["Authorization"] = f"Bearer {custom_key}"
+            payload = {**payload, "model": resolved_model}
+            fallbacks = []
 
     reservation_id: str | None = None
     if is_paid:
@@ -1914,6 +1949,7 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
             req_id=req_id,
             started=started,
             reservation_id=reservation_id,
+            selected_account_id=selected_account_id,
         )
     finally:
         if not payload.get("stream"):
@@ -1935,6 +1971,7 @@ async def _dispatch_chat_completion(
     req_id: str,
     started: float,
     reservation_id: str | None = None,
+    selected_account_id: str | None = None,
 ) -> Response:
 
     if not payload.get("stream"):
@@ -1980,6 +2017,26 @@ async def _dispatch_chat_completion(
             raise
         latency_ms = int((time.monotonic() - started) * 1000)
         if resp.status_code >= 400:
+            if selected_account_id and resp.status_code in {401, 402, 403, 429}:
+                retry_after_raw = resp.headers.get("retry-after")
+                retry_after_sec: int | None = None
+                if retry_after_raw and retry_after_raw.strip().isdigit():
+                    retry_after_sec = int(retry_after_raw.strip())
+                failure = meta_router.classify_provider_failure(
+                    status_code=resp.status_code,
+                    retry_after_seconds=retry_after_sec,
+                )
+                if failure.health_status != "healthy":
+                    provider_pool.record_health_observation(
+                        settings.db_path,
+                        selected_account_id,
+                        provider_pool.HealthObservation(
+                            health_status=failure.health_status,  # type: ignore[arg-type]
+                            cooldown_until=failure.cooldown_until,
+                            last_error_code=resp.status_code,
+                            updated_at=datetime.now(timezone.utc).isoformat(),
+                        ),
+                    )
             if resp.status_code in _TRANSIENT_STATUS_CODES or resp.status_code in {429, 500}:
                 model_cooldown.record_failure(payload["model"])
             if (
