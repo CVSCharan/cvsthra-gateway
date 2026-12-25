@@ -648,7 +648,7 @@ def test_free_only_policy_blocks_byok_and_selected_route_pricing_reserves_budget
         "/v1/chat/completions",
         headers={"Authorization": "Bearer test-key"},
         json={
-            "model": "router/auto",
+            "model": "router/coding",
             "routing_policy": "free_only",
             "messages": [{"role": "user", "content": "hi"}],
         },
@@ -702,7 +702,7 @@ def test_free_only_policy_blocks_byok_and_selected_route_pricing_reserves_budget
         "/v1/chat/completions",
         headers={"Authorization": "Bearer test-key"},
         json={
-            "model": "router/auto",
+            "model": "router/coding",
             "routing_policy": "free_first",
             "max_tokens": 1000,
             "messages": [{"role": "user", "content": "hi"}],
