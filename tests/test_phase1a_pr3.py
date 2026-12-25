@@ -1044,7 +1044,7 @@ def test_strict_budget_rejects_unknown_pricing_but_allows_verified_free_or_price
 def test_financial_invariants_dispatched_crash_server_strict_and_custom_free_suffix(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Verify Invariant A (dispatched before post), B (server strict_budget), and C (custom :free)."""
+    """Verify Invariant A (dispatched before post), B (strict_budget), and C (custom :free)."""
     import sqlite3
 
     import httpx
@@ -1115,7 +1115,7 @@ def test_financial_invariants_dispatched_crash_server_strict_and_custom_free_suf
         raw.commit()
     assert db.prune_stale_budget_reservations(db_path, older_than_seconds=3600) == 0
 
-    # Invariant B: server-side settings.strict_budget=True rejects unpriced paid model without header
+    # Invariant B: server settings.strict_budget=True rejects unpriced model without header
     monkeypatch.setattr(gateway.settings, "strict_budget", True)
     monkeypatch.setattr(gateway.master_brain, "get_master_brain_snapshot", lambda _s: {})
     res_strict = client.post(
