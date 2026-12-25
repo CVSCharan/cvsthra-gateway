@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     gateway_port: int = 4000
     soft_alert_usd: float = 10.0
     monthly_cap_usd: float = 15.0
+    strict_budget: bool = False
     usd_inr_rate: float = 84.5
     ledger_retention_days: int = 60
     max_chat_sessions: int = 25

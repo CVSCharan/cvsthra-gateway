@@ -1039,3 +1039,89 @@ def test_strict_budget_rejects_unknown_pricing_but_allows_verified_free_or_price
         json={"model": "qwen/qwen3:free", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert res_free.status_code == 200
+
+
+def test_financial_invariants_dispatched_crash_server_strict_and_custom_free_suffix(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Verify Invariant A (dispatched before post), B (server strict_budget), and C (custom :free)."""
+    import sqlite3
+
+    import httpx
+
+    from src import custom_providers
+
+    db_path = tmp_path / "invariants.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+    monkeypatch.setattr(gateway.settings, "openrouter_api_key", "test-or-key")
+
+    # Invariant A: reservation is marked 'dispatched' BEFORE upstream transport runs
+    seen_statuses: list[str] = []
+
+    def _inspect_handler(_req: httpx.Request) -> httpx.Response:
+        with sqlite3.connect(db_path) as raw:
+            rows = raw.execute("SELECT status FROM budget_reservations").fetchall()
+            seen_statuses.extend(str(r[0]) for r in rows)
+        return httpx.Response(
+            200,
+            json={
+                "id": "g-inv-a",
+                "model": "custom:invp/model-x:free",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                "usage": {
+                    "prompt_tokens": 2,
+                    "completion_tokens": 2,
+                    "total_tokens": 4,
+                    "cost": 0.01,
+                },
+            },
+        )
+
+    custom_providers.upsert_provider(
+        gateway.settings,
+        provider_id="invp",
+        name="Inv",
+        base_url="https://invp.example.invalid/v1",
+        models=["model-x:free"],
+        api_key="test-inv-cred",
+        env_path=False,
+    )
+    monkeypatch.setattr(
+        gateway.app.state,
+        "upstream_transport",
+        httpx.MockTransport(_inspect_handler),
+        raising=False,
+    )
+    client = TestClient(gateway.app)
+
+    # Invariant C: custom:invp/model-x:free MUST still reserve budget (is_paid=True)
+    res_custom = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key"},
+        json={"model": "custom:invp/model-x:free", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert res_custom.status_code == 200
+    assert seen_statuses == ["dispatched"]
+
+    # Crash simulation: 'dispatched' hold survives 1h pruning
+    disp_hold = db.reserve_budget(db_path, amount_usd=0.5, soft_alert_usd=0.8, hard_cap_usd=1.0)
+    assert disp_hold is not None
+    db.mark_reservation_dispatched(db_path, disp_hold)
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("UPDATE budget_reservations SET created_at = '2000-01-01T00:00:00+00:00'")
+        raw.commit()
+    assert db.prune_stale_budget_reservations(db_path, older_than_seconds=3600) == 0
+
+    # Invariant B: server-side settings.strict_budget=True rejects unpriced paid model without header
+    monkeypatch.setattr(gateway.settings, "strict_budget", True)
+    monkeypatch.setattr(gateway.master_brain, "get_master_brain_snapshot", lambda _s: {})
+    res_strict = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer test-key"},
+        json={"model": "openai/unpriced-model", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert res_strict.status_code == 400
+    assert "Unknown model pricing" in res_strict.json()["detail"]

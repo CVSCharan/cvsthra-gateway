@@ -377,7 +377,9 @@ def _resolve_payload(body: dict[str, Any]) -> tuple[dict[str, Any], str, bool, l
             existing_plugins.append({"id": "auto-router", "allowed_models": profile.allowed_models})
             payload["plugins"] = existing_plugins
     else:
-        is_paid = not requested_model.endswith(":free") and requested_model != "openrouter/free"
+        is_paid = requested_model.startswith("custom:") or (
+            not requested_model.endswith(":free") and requested_model != "openrouter/free"
+        )
         if payload.get("max_tokens") is None:
             payload["max_tokens"] = 4096
 
@@ -1942,7 +1944,8 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
 
     reservation_id: str | None = None
     strict_budget = (
-        bool(body.get("strict_budget"))
+        bool(getattr(settings, "strict_budget", False))
+        or bool(body.get("strict_budget"))
         or (
             resolve_compat_header(request.headers, "X-CVSTHRA-Strict-Budget", "X-ORP-Strict-Budget")
             or ""
@@ -2031,6 +2034,7 @@ async def _dispatch_chat_completion(
 
     if not payload.get("stream"):
         try:
+            db.mark_reservation_dispatched(settings.db_path, reservation_id)
             async with _upstream_client() as client:
                 is_openrouter_path = (
                     not requested_model.startswith("custom:")
@@ -2042,6 +2046,7 @@ async def _dispatch_chat_completion(
                     requested_model=requested_model,
                     is_paid=is_paid,
                 ) as gen_ai_span:
+                    db.mark_reservation_dispatched(settings.db_path, reservation_id)
                     resp = await client.post(url, headers=headers, json=payload)
                     if resp.status_code in _TRANSIENT_STATUS_CODES and fallbacks:
                         model_cooldown.record_failure(payload["model"])
@@ -2173,6 +2178,7 @@ async def _dispatch_chat_completion(
         status_code = 200
         recorded = False
         try:
+            db.mark_reservation_dispatched(settings.db_path, reservation_id)
             async with _upstream_client() as client:
                 target_payload = payload
                 async with client.stream("POST", url, headers=headers, json=target_payload) as resp:

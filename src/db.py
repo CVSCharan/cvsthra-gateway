@@ -372,7 +372,7 @@ def reserve_budget(
             spent = float(row["spent_usd"])
         reserved = conn.execute(
             "SELECT COALESCE(SUM(reserved_usd), 0) FROM budget_reservations "
-            "WHERE month = ? AND status IN ('active', 'unknown_cost')",
+            "WHERE month = ? AND status IN ('active', 'dispatched', 'unknown_cost')",
             (target_month,),
         ).fetchone()[0]
         if spent + float(reserved) + amount > hard_cap_usd:
@@ -400,10 +400,31 @@ def release_budget_reservation(db_path: Path, reservation_id: str | None) -> Non
         conn.execute("DELETE FROM budget_reservations WHERE id = ?", (reservation_id,))
 
 
+def mark_reservation_dispatched(db_path: Path, reservation_id: str | None) -> None:
+    """Persist durable 'dispatched' state before submitting upstream request (crash-safe)."""
+    if not reservation_id:
+        return
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE budget_reservations SET status = 'dispatched' "
+            "WHERE id = ? AND status = 'active'",
+            (reservation_id,),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def mark_reservation_unknown_cost(
     db_path: Path, reservation_id: str | None, *, note: str = "ambiguous_execution"
 ) -> None:
-    """Transition an active reservation to durable unknown_cost so expiry cannot erase it."""
+    """Transition an active/dispatched reservation to durable unknown_cost."""
     if not reservation_id:
         return
     init_db(db_path)
@@ -414,7 +435,7 @@ def mark_reservation_unknown_cost(
             """
             UPDATE budget_reservations
             SET status = 'unknown_cost', reconciliation_note = ?
-            WHERE id = ? AND status = 'active'
+            WHERE id = ? AND status IN ('active', 'dispatched')
             """,
             (note[:500], reservation_id),
         )
@@ -446,7 +467,7 @@ def reconcile_budget_reservation(
             "SELECT month, status FROM budget_reservations WHERE id = ?",
             (reservation_id,),
         ).fetchone()
-        if row is None or str(row["status"]) not in {"active", "unknown_cost"}:
+        if row is None or str(row["status"]) not in {"active", "dispatched", "unknown_cost"}:
             conn.rollback()
             return False
         target_month = str(row["month"])
