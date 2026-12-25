@@ -139,7 +139,83 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
+
+_V2_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS provider_accounts (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    auth_type TEXT NOT NULL CHECK(auth_type IN ('api_key', 'oauth', 'cli_session')),
+    billing_class TEXT NOT NULL CHECK(
+        billing_class IN (
+            'free_inference',
+            'promotional_credit',
+            'free_trial',
+            'byok',
+            'local_inference'
+        )
+    ),
+    label TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 100,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'disabled', 'revoked')),
+    requires_payment_method INTEGER NOT NULL DEFAULT 0 CHECK(requires_payment_method IN (0, 1)),
+    expires_at TEXT,
+    credential_ref TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('env', 'providers_json', 'manual')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_provider_accounts_provider_status
+    ON provider_accounts(provider, status);
+
+CREATE TABLE IF NOT EXISTS provider_account_health (
+    account_id TEXT PRIMARY KEY REFERENCES provider_accounts(id) ON DELETE CASCADE,
+    health_status TEXT NOT NULL DEFAULT 'healthy' CHECK(
+        health_status IN ('healthy', 'degraded', 'cooldown', 'auth_error', 'restricted')
+    ),
+    last_success_at TEXT,
+    last_failure_at TEXT,
+    cooldown_until TEXT,
+    last_error_code INTEGER,
+    last_failure_scope TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provider_account_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL REFERENCES provider_accounts(id) ON DELETE CASCADE,
+    window_type TEXT NOT NULL CHECK(window_type IN ('5h', 'daily', 'weekly', 'monthly')),
+    used REAL CHECK(used IS NULL OR used >= 0),
+    limit_value REAL CHECK(limit_value IS NULL OR limit_value >= 0),
+    remaining_value REAL CHECK(remaining_value IS NULL OR remaining_value >= 0),
+    rpm_limit INTEGER CHECK(rpm_limit IS NULL OR rpm_limit >= 0),
+    rpd_limit INTEGER CHECK(rpd_limit IS NULL OR rpd_limit >= 0),
+    resets_at TEXT,
+    reset_timezone TEXT,
+    confidence TEXT NOT NULL CHECK(confidence IN ('verified', 'estimated', 'manual')),
+    source_provenance TEXT NOT NULL DEFAULT 'unknown',
+    observed_at TEXT NOT NULL,
+    UNIQUE(account_id, window_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_provider_account_usage_acct_window
+    ON provider_account_usage(account_id, window_type);
+
+CREATE TABLE IF NOT EXISTS provider_account_capabilities (
+    account_id TEXT PRIMARY KEY REFERENCES provider_accounts(id) ON DELETE CASCADE,
+    supports_streaming INTEGER CHECK(supports_streaming IN (0, 1)),
+    supports_tools INTEGER CHECK(supports_tools IN (0, 1)),
+    supports_structured_output INTEGER CHECK(supports_structured_output IN (0, 1)),
+    supports_vision INTEGER CHECK(supports_vision IN (0, 1)),
+    supports_usage_api INTEGER CHECK(supports_usage_api IN (0, 1)),
+    supports_quota_windows INTEGER CHECK(supports_quota_windows IN (0, 1)),
+    supports_cancellation INTEGER CHECK(supports_cancellation IN (0, 1)),
+    provenance TEXT NOT NULL DEFAULT 'unknown',
+    observed_at TEXT,
+    updated_at TEXT NOT NULL
+);
+"""
 
 
 def get_schema_version(db_path: Path) -> int:
@@ -156,11 +232,20 @@ def _apply_v1_schema(conn: sqlite3.Connection) -> None:
         if stmt:
             conn.execute(stmt)
     _ensure_column(conn, "requests", "generation_id", "TEXT")
+    conn.execute("PRAGMA user_version = 1")
+
+
+def _apply_v2_schema(conn: sqlite3.Connection) -> None:
+    """Execute v2 provider-intelligence DDL inside the caller's active transaction."""
+    for raw_stmt in _V2_SCHEMA_SQL.split(";"):
+        stmt = raw_stmt.strip()
+        if stmt:
+            conn.execute(stmt)
     conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
 
 def init_db(db_path: Path) -> None:
-    """Read schema version before mutation, reject newer DBs, and apply v1 transactionally."""
+    """Read schema version before mutation, reject newer DBs, and apply migrations atomically."""
     conn = get_connection(db_path)
     try:
         version_row = conn.execute("PRAGMA user_version").fetchone()
@@ -174,7 +259,10 @@ def init_db(db_path: Path) -> None:
             return
         conn.execute("BEGIN IMMEDIATE")
         try:
-            _apply_v1_schema(conn)
+            if version < 1:
+                _apply_v1_schema(conn)
+            if version < 2:
+                _apply_v2_schema(conn)
             conn.commit()
         except Exception:
             conn.rollback()

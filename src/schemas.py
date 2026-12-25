@@ -128,3 +128,12 @@ class MasterBrainEndpointsResponse(_FlexModel):
 class ModelsListResponse(_FlexModel):
     object: str = "list"
     data: list[dict[str, Any]]
+
+
+class ProviderAccountsResponse(_FlexModel):
+    accounts: list[dict[str, Any]]
+
+
+class ProviderAccountsSyncResponse(_FlexModel):
+    synced: int
+    accounts: list[dict[str, Any]]

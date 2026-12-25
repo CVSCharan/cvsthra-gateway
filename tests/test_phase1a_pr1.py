@@ -116,7 +116,7 @@ def test_sqlite_init_db_sets_schema_version_and_foreign_keys(tmp_path: Path) -> 
         )
         raw.execute("INSERT INTO budget_state VALUES ('2026-12', 1.25, 10.0, 15.0, 'now')")
     db.init_db(v0_db)
-    assert db.get_schema_version(v0_db) == 1
+    assert db.get_schema_version(v0_db) == db.CURRENT_SCHEMA_VERSION
     assert db.get_month_spend(v0_db, month="2026-12") == 1.25
 
     # 3. Newer unsupported v99 DB is rejected without mutation
