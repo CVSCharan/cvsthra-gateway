@@ -7,6 +7,7 @@ import hmac
 import io
 import json
 import logging
+import re
 import time
 import uuid
 from collections import defaultdict, deque
@@ -17,6 +18,7 @@ from typing import Any, AsyncIterator
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -35,6 +37,7 @@ from src import (
     responses_adapter,
     routes_hermes,
     routes_workspace,
+    schemas,
     secret_guard,
     smoke_test,
     sync_models,
@@ -44,6 +47,7 @@ from src.config import (
     BASE_DIR,
     ProfileConfig,
     Settings,
+    ensure_gateway_api_key,
     load_env_into_environ,
     load_profiles,
     persist_env_updates,
@@ -57,6 +61,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 
 load_env_into_environ()
 settings = Settings()
+settings.gateway_api_key = ensure_gateway_api_key(settings.data_dir, settings.gateway_api_key)
 profiles: dict[str, ProfileConfig] = load_profiles(settings.profiles_path)
 model_cooldown = harness_opt.ModelCooldownTracker()
 
@@ -106,6 +111,13 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="ORP Gateway Local AI Gateway", version=__version__, lifespan=_lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$|^tauri://localhost$",
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
 app.state.upstream_transport = None  # Injectable httpx.AsyncBaseTransport for hermetic tests
 app.state.sync_transport = None  # Injectable httpx.BaseTransport for sync/smoke tests
 app.state.context_runner = None  # Injectable subprocess runner for context tests
@@ -123,11 +135,21 @@ def _rate_limited(path: str) -> bool:
     return path in _RATE_LIMITED_PATHS or path.startswith(_RATE_LIMITED_PREFIX)
 
 
+_LOOPBACK_HOST_RE = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\]|::1|testserver)(:\d{1,5})?$")
+
+
 @app.middleware("http")
 async def _hardening_middleware(request: Request, call_next: Any) -> Response:
-    """Enforce payload size limit, sliding-window RPM rate limit, and API security headers."""
+    """Enforce Host rebinding guard, payload size cap, RPM rate limit, and security headers."""
     started = time.monotonic()
     path = request.url.path
+
+    host_header = (request.headers.get("host") or "").strip().lower()
+    if host_header and not _LOOPBACK_HOST_RE.fullmatch(host_header):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Invalid Host header (loopback access only)"},
+        )
 
     if request.method in {"POST", "PUT", "PATCH"}:
         cl = request.headers.get("content-length")
@@ -513,7 +535,7 @@ def web_favicon() -> Response:
     return Response(content=fav.read_bytes(), media_type="image/svg+xml")
 
 
-@app.get("/health")
+@app.get("/health", response_model=schemas.HealthResponse)
 def health() -> dict[str, Any]:
     """Health check and current monthly spend summary."""
     spend = _current_month_spend_usd()
@@ -526,11 +548,15 @@ def health() -> dict[str, Any]:
     }
 
 
-@app.get("/api/local-session")
+@app.get(
+    "/api/local-session",
+    response_model=schemas.LocalSessionResponse,
+    response_model_exclude_none=True,
+)
 def api_local_session(request: Request) -> dict[str, Any]:
     """Auto-provide GATEWAY_API_KEY only to same-origin loopback Web UI requests."""
     sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
-    if sec_fetch and sec_fetch not in {"same-origin", "none"}:
+    if sec_fetch and sec_fetch not in {"same-origin", "same-site", "none"}:
         raise HTTPException(status_code=403, detail="Cross-site local-session access denied")
 
     client_host = request.client.host if request.client else ""
@@ -543,7 +569,9 @@ def api_local_session(request: Request) -> dict[str, Any]:
     return {"auto_connect": True, "gateway_api_key": key}
 
 
-@app.get("/api/spend", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/spend", response_model=schemas.SpendSummaryResponse, dependencies=[Depends(_verify_auth)]
+)
 def api_spend(month: str | None = None, live: bool = False) -> dict[str, Any]:
     """Return FinOps spend summary from SQLite and optional live OpenRouter balance."""
     summary = db.get_spend_summary(
@@ -560,7 +588,11 @@ def api_spend(month: str | None = None, live: bool = False) -> dict[str, Any]:
     return summary
 
 
-@app.post("/api/actions/test-telegram", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/actions/test-telegram",
+    response_model=schemas.ActionResultResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_test_telegram() -> dict[str, Any]:
     """Send a one-way test alert via configured Telegram bot."""
     ok, detail = alerts.send_telegram_message(
@@ -571,19 +603,25 @@ def api_test_telegram() -> dict[str, Any]:
     return {"ok": ok, "detail": detail}
 
 
-@app.get("/api/events", dependencies=[Depends(_verify_auth)])
+@app.get("/api/events", response_model=schemas.EventsResponse, dependencies=[Depends(_verify_auth)])
 def api_events(limit: int = 50) -> dict[str, Any]:
     """Return recent metadata-only requests, loop_events, smoke_runs, and snapshots."""
     return db.get_recent_events(settings.db_path, limit=max(1, min(limit, 200)))
 
 
-@app.get("/api/profiles", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/profiles", response_model=schemas.ProfilesResponse, dependencies=[Depends(_verify_auth)]
+)
 def api_profiles() -> dict[str, Any]:
     """Return active virtual routing profiles."""
     return {"profiles": {name: cfg.model_dump() for name, cfg in profiles.items()}}
 
 
-@app.post("/api/profiles/auto-pick", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/profiles/auto-pick",
+    response_model=schemas.ActionResultResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_auto_pick_profiles() -> dict[str, Any]:
     """Update router/coding, router/plan, and router/fast from Master Brain Top-5 picks."""
     snap = master_brain.get_master_brain_snapshot(settings)
@@ -641,7 +679,11 @@ def api_auto_pick_profiles() -> dict[str, Any]:
     }
 
 
-@app.put("/api/profiles/{role:path}", dependencies=[Depends(_verify_auth)])
+@app.put(
+    "/api/profiles/{role:path}",
+    response_model=schemas.ProfileUpdateResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 async def api_update_profile(role: str, request: Request) -> dict[str, Any]:
     """Update a virtual profile in profiles.yaml and reload live without restarting."""
     body = await _read_json_body(request)
@@ -685,7 +727,7 @@ async def api_update_profile(role: str, request: Request) -> dict[str, Any]:
     }
 
 
-@app.get("/api/bandit", dependencies=[Depends(_verify_auth)])
+@app.get("/api/bandit", response_model=schemas.BanditResponse, dependencies=[Depends(_verify_auth)])
 def api_bandit() -> dict[str, Any]:
     """Return UCB1 outcome-feedback rankings for each configured profile."""
     rankings = {}
@@ -695,7 +737,11 @@ def api_bandit() -> dict[str, Any]:
     return {"rankings": rankings}
 
 
-@app.get("/api/free-models", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/free-models",
+    response_model=schemas.FreeModelsResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_free_models(refresh: bool = False) -> dict[str, Any]:
     """List $0 / :free OpenRouter models (for chat & low-risk testing only)."""
     models = sync_models.list_free_models(
@@ -706,7 +752,7 @@ def api_free_models(refresh: bool = False) -> dict[str, Any]:
     return {"models": models}
 
 
-@app.get("/api/doctor", dependencies=[Depends(_verify_auth)])
+@app.get("/api/doctor", response_model=schemas.DoctorResponse, dependencies=[Depends(_verify_auth)])
 def api_doctor(network: bool = False) -> dict[str, Any]:
     """Run safe local environment diagnostics for the Web UI."""
     import sys
@@ -755,7 +801,11 @@ def api_doctor(network: bool = False) -> dict[str, Any]:
     return {"checks": checks}
 
 
-@app.post("/api/actions/sync-models", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/actions/sync-models",
+    response_model=schemas.ActionResultResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_sync_models() -> dict[str, Any]:
     """Trigger OpenRouter catalog discovery and diff report from the Web UI."""
     diff = sync_models.sync_models(
@@ -766,7 +816,11 @@ def api_sync_models() -> dict[str, Any]:
     return diff
 
 
-@app.post("/api/actions/smoke-test", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/actions/smoke-test",
+    response_model=schemas.ActionResultResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 async def api_smoke_test(request: Request) -> dict[str, Any]:
     """Run the 4-case smoke-test promotion gate for a candidate model."""
     body = await _read_json_body(request)
@@ -780,7 +834,7 @@ async def api_smoke_test(request: Request) -> dict[str, Any]:
     )
 
 
-@app.get("/api/budget", dependencies=[Depends(_verify_auth)])
+@app.get("/api/budget", response_model=schemas.BudgetResponse, dependencies=[Depends(_verify_auth)])
 def api_get_budget() -> dict[str, Any]:
     """Return active monthly budget caps and current spend."""
     return db.get_spend_summary(
@@ -790,7 +844,7 @@ def api_get_budget() -> dict[str, Any]:
     )
 
 
-@app.put("/api/budget", dependencies=[Depends(_verify_auth)])
+@app.put("/api/budget", response_model=schemas.BudgetResponse, dependencies=[Depends(_verify_auth)])
 async def api_update_budget(request: Request) -> dict[str, Any]:
     """Adjust monthly soft/hard budget caps live without resetting spend."""
     body = await _read_json_body(request)
@@ -874,13 +928,17 @@ def _settings_snapshot() -> dict[str, Any]:
     }
 
 
-@app.get("/api/settings", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/settings", response_model=schemas.SettingsResponse, dependencies=[Depends(_verify_auth)]
+)
 def api_get_settings() -> dict[str, Any]:
     """Return non-secret gateway defaults and masked integration status."""
     return _settings_snapshot()
 
 
-@app.put("/api/settings", dependencies=[Depends(_verify_auth)])
+@app.put(
+    "/api/settings", response_model=schemas.SettingsResponse, dependencies=[Depends(_verify_auth)]
+)
 async def api_update_settings(request: Request) -> dict[str, Any]:
     """Validate and apply gateway defaults and write-only keys without restart."""
     body = await _read_json_body(request)
@@ -967,13 +1025,21 @@ async def api_update_settings(request: Request) -> dict[str, Any]:
     return _settings_snapshot()
 
 
-@app.get("/api/providers", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/providers",
+    response_model=schemas.ProvidersListResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_list_providers() -> dict[str, Any]:
     """List custom OpenAI/Anthropic-compatible AI providers (keys masked)."""
     return {"providers": custom_providers.list_providers(settings)}
 
 
-@app.post("/api/providers", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/providers",
+    response_model=schemas.ProviderMutationResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 async def api_upsert_provider(request: Request) -> dict[str, Any]:
     """Add or update a custom AI provider; write-only API key persists to .env."""
     body = await _read_json_body(request)
@@ -999,7 +1065,11 @@ async def api_upsert_provider(request: Request) -> dict[str, Any]:
     return {"provider": provider, "providers": custom_providers.list_providers(settings)}
 
 
-@app.delete("/api/providers/{provider_id}", dependencies=[Depends(_verify_auth)])
+@app.delete(
+    "/api/providers/{provider_id}",
+    response_model=schemas.ProviderMutationResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_delete_provider(provider_id: str) -> dict[str, Any]:
     """Remove a custom AI provider from the local registry."""
     deleted = custom_providers.delete_provider(settings, provider_id)
@@ -1008,13 +1078,21 @@ def api_delete_provider(provider_id: str) -> dict[str, Any]:
     return {"deleted": True, "providers": custom_providers.list_providers(settings)}
 
 
-@app.get("/api/mcp-servers", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/mcp-servers",
+    response_model=schemas.McpServersListResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_list_mcp_servers() -> dict[str, Any]:
     """List configured custom MCP servers and estimated per-turn schema token overhead."""
     return mcp_registry.list_mcp_servers(settings)
 
 
-@app.post("/api/mcp-servers", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/mcp-servers",
+    response_model=schemas.McpServerMutationResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 async def api_upsert_mcp_server(request: Request) -> dict[str, Any]:
     """Add an MCP server via form fields or standard mcpServers JSON import."""
     body = await _read_json_body(request)
@@ -1040,7 +1118,11 @@ async def api_upsert_mcp_server(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.patch("/api/mcp-servers/{server_id}", dependencies=[Depends(_verify_auth)])
+@app.patch(
+    "/api/mcp-servers/{server_id}",
+    response_model=schemas.McpServerMutationResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 async def api_toggle_mcp_server(server_id: str, request: Request) -> dict[str, Any]:
     """Enable or disable a configured MCP server."""
     body = await _read_json_body(request)
@@ -1052,7 +1134,11 @@ async def api_toggle_mcp_server(server_id: str, request: Request) -> dict[str, A
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@app.post("/api/mcp-servers/{server_id}/inspect", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/mcp-servers/{server_id}/inspect",
+    response_model=schemas.McpServerMutationResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_inspect_mcp_server(server_id: str) -> dict[str, Any]:
     """Inspect tools/list on an MCP server and calculate FinOps schema token overhead."""
     runner = getattr(app.state, "mcp_stdio_runner", None)
@@ -1067,7 +1153,11 @@ def api_inspect_mcp_server(server_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"MCP inspect failed: {exc}") from exc
 
 
-@app.delete("/api/mcp-servers/{server_id}", dependencies=[Depends(_verify_auth)])
+@app.delete(
+    "/api/mcp-servers/{server_id}",
+    response_model=schemas.McpServerMutationResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_delete_mcp_server(server_id: str) -> dict[str, Any]:
     """Delete a configured MCP server."""
     deleted = mcp_registry.delete_mcp_server(settings, server_id)
@@ -1076,14 +1166,22 @@ def api_delete_mcp_server(server_id: str) -> dict[str, Any]:
     return mcp_registry.list_mcp_servers(settings)
 
 
-@app.get("/api/analytics/daily", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/analytics/daily",
+    response_model=schemas.AnalyticsDailyResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_daily_analytics(days: int = 14) -> dict[str, Any]:
     """Return daily spend, token, cache, and reliability rollups."""
     clamped = max(1, min(days, 90))
     return {"days": db.get_daily_analytics(settings.db_path, days=clamped)}
 
 
-@app.get("/api/analytics/insights", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/analytics/insights",
+    response_model=schemas.AnalyticsInsightsResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_analytics_insights(days: int = 30) -> dict[str, Any]:
     """Return burn-rate projection, model latency/error reliability, and mode breakdown."""
     clamped = max(1, min(days, 90))
@@ -1094,7 +1192,7 @@ def api_analytics_insights(days: int = 30) -> dict[str, Any]:
     )
 
 
-@app.get("/api/ledger", dependencies=[Depends(_verify_auth)])
+@app.get("/api/ledger", response_model=schemas.LedgerResponse, dependencies=[Depends(_verify_auth)])
 def api_get_ledger(
     limit: int = 100,
     offset: int = 0,
@@ -1153,7 +1251,9 @@ def api_export_ledger(format: str = "csv", days: int = 60) -> Response:
     )
 
 
-@app.delete("/api/ledger", dependencies=[Depends(_verify_auth)])
+@app.delete(
+    "/api/ledger", response_model=schemas.LedgerDeleteResponse, dependencies=[Depends(_verify_auth)]
+)
 async def api_delete_ledger(request: Request) -> dict[str, Any]:
     """Delete selected ledger rows or prune entries older than N days."""
     ids: list[int] | None = None
@@ -1175,7 +1275,9 @@ async def api_delete_ledger(request: Request) -> dict[str, Any]:
     return {"deleted": deleted}
 
 
-@app.get("/api/chats", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/chats", response_model=schemas.ChatsListResponse, dependencies=[Depends(_verify_auth)]
+)
 def api_list_chats() -> dict[str, Any]:
     """List bounded local chat sessions."""
     return {
@@ -1184,7 +1286,9 @@ def api_list_chats() -> dict[str, Any]:
     }
 
 
-@app.post("/api/chats", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/chats", response_model=schemas.ChatSessionResponse, dependencies=[Depends(_verify_auth)]
+)
 async def api_create_chat(request: Request) -> dict[str, Any]:
     """Create or update a bounded chat session."""
     body = await _read_json_body(request)
@@ -1200,7 +1304,11 @@ async def api_create_chat(request: Request) -> dict[str, Any]:
     )
 
 
-@app.get("/api/chats/{session_id}", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/chats/{session_id}",
+    response_model=schemas.ChatSessionResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_get_chat(session_id: str) -> dict[str, Any]:
     """Retrieve a persisted chat session and its messages."""
     chat = db.get_chat_session(settings.db_path, session_id)
@@ -1209,7 +1317,11 @@ def api_get_chat(session_id: str) -> dict[str, Any]:
     return chat
 
 
-@app.post("/api/chats/{session_id}/messages", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/chats/{session_id}/messages",
+    response_model=schemas.ChatSessionResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 async def api_append_chat_message(session_id: str, request: Request) -> dict[str, Any]:
     """Persist a chat message turn with bounded per-session storage."""
     body = await _read_json_body(request)
@@ -1258,7 +1370,11 @@ def api_export_chat(session_id: str, format: str = "md") -> Response:
     )
 
 
-@app.delete("/api/chats/{session_id}", dependencies=[Depends(_verify_auth)])
+@app.delete(
+    "/api/chats/{session_id}",
+    response_model=schemas.ChatDeleteResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_delete_chat(session_id: str) -> dict[str, Any]:
     """Delete a persisted chat session."""
     deleted = db.delete_chat_session(settings.db_path, session_id)
@@ -1267,7 +1383,11 @@ def api_delete_chat(session_id: str) -> dict[str, Any]:
     return {"deleted": True, "id": session_id}
 
 
-@app.post("/api/chat/optimize-prompt", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/chat/optimize-prompt",
+    response_model=schemas.OptimizePromptResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 async def api_optimize_prompt(request: Request) -> dict[str, Any]:
     """Optimize a draft prompt using a $0 free model and return structured confirmation data."""
     body = await _read_json_body(request)
@@ -1381,7 +1501,11 @@ async def api_optimize_prompt(request: Request) -> dict[str, Any]:
     }
 
 
-@app.get("/api/master-brain", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/master-brain",
+    response_model=schemas.MasterBrainResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_get_master_brain() -> dict[str, Any]:
     """Return cached Master Brain categorized catalog, auto-populating once if empty."""
     snap = master_brain.get_master_brain_snapshot(settings)
@@ -1397,7 +1521,11 @@ def api_get_master_brain() -> dict[str, Any]:
     return snap
 
 
-@app.post("/api/master-brain/refresh", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/master-brain/refresh",
+    response_model=schemas.MasterBrainResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_refresh_master_brain() -> dict[str, Any]:
     """Urgently refresh Master Brain rankings from live OpenRouter catalog."""
     return master_brain.refresh_master_brain(
@@ -1407,7 +1535,11 @@ def api_refresh_master_brain() -> dict[str, Any]:
     )
 
 
-@app.get("/api/master-brain/endpoints", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/api/master-brain/endpoints",
+    response_model=schemas.MasterBrainEndpointsResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_master_brain_endpoints(model: str) -> dict[str, Any]:
     """Return live OpenRouter provider endpoints, quantization, and status for a model."""
     return master_brain.fetch_model_endpoints(
@@ -1421,7 +1553,11 @@ app.include_router(routes_workspace.build_workspace_router(_verify_auth))
 app.include_router(routes_hermes.build_hermes_router(_verify_auth))
 
 
-@app.post("/api/actions/daily-digest", dependencies=[Depends(_verify_auth)])
+@app.post(
+    "/api/actions/daily-digest",
+    response_model=schemas.ActionResultResponse,
+    dependencies=[Depends(_verify_auth)],
+)
 def api_daily_digest(send: bool = True) -> dict[str, Any]:
     """Build today's FinOps digest and optionally send it to Telegram."""
     digest = alerts.build_daily_digest(settings)
@@ -1495,7 +1631,9 @@ async def _forward_to_ollama(
     )
 
 
-@app.get("/v1/models", dependencies=[Depends(_verify_auth)])
+@app.get(
+    "/v1/models", response_model=schemas.ModelsListResponse, dependencies=[Depends(_verify_auth)]
+)
 def list_models() -> dict[str, Any]:
     """Expose virtual router/* profiles in OpenAI /v1/models format."""
     now = int(time.time())

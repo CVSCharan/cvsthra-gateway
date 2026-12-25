@@ -139,11 +139,48 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
-def init_db(db_path: Path) -> None:
-    """Create all FinOps and chat tables if they do not exist."""
+CURRENT_SCHEMA_VERSION = 1
+
+
+def get_schema_version(db_path: Path) -> int:
+    """Return SQLite PRAGMA user_version for db_path."""
     with get_connection(db_path) as conn:
-        conn.executescript(_SCHEMA_SQL)
-        _ensure_column(conn, "requests", "generation_id", "TEXT")
+        row = conn.execute("PRAGMA user_version").fetchone()
+        return int(row[0]) if row is not None else 0
+
+
+def _apply_v1_schema(conn: sqlite3.Connection) -> None:
+    """Execute v1 DDL statements inside the caller's active transaction."""
+    for raw_stmt in _SCHEMA_SQL.split(";"):
+        stmt = raw_stmt.strip()
+        if stmt:
+            conn.execute(stmt)
+    _ensure_column(conn, "requests", "generation_id", "TEXT")
+    conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+
+
+def init_db(db_path: Path) -> None:
+    """Read schema version before mutation, reject newer DBs, and apply v1 transactionally."""
+    conn = get_connection(db_path)
+    try:
+        version_row = conn.execute("PRAGMA user_version").fetchone()
+        version = int(version_row[0]) if version_row is not None else 0
+        if version > CURRENT_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Unsupported database schema version {version} > {CURRENT_SCHEMA_VERSION}; "
+                f"upgrade orp-gateway before opening {db_path}"
+            )
+        if version == CURRENT_SCHEMA_VERSION:
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _apply_v1_schema(conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    finally:
+        conn.close()
 
 
 def get_month_spend(

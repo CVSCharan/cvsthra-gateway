@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import secrets
+import stat
+import time
 from pathlib import Path
 from typing import Any
 
@@ -193,3 +196,100 @@ def load_env_into_environ(env_path: Path | None = None) -> None:
         resolved = resolve_compat_env(new_k, old_k)
         if resolved is not None:
             os.environ[old_k] = resolved
+
+
+DEFAULT_GATEWAY_API_KEY = "local-dev-key-change-me"
+
+
+def _read_regular_token_file(token_path: Path, *, retries: int = 5) -> str:
+    """Read token_path safely without following symlinks and requiring a regular file."""
+    for attempt in range(retries):
+        if token_path.is_symlink():
+            raise ValueError(f"Refusing to read symlinked gateway token path: {token_path}")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(token_path, flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"Refusing non-regular gateway token file: {token_path}")
+            with os.fdopen(fd, "r", encoding="utf-8") as fh:
+                val = fh.read().strip()
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        if val or attempt == retries - 1:
+            return val
+        time.sleep(0.01)
+    return ""
+
+
+def ensure_gateway_api_key(data_dir: Path, configured_key: str) -> str:
+    """Return configured gateway key, or atomically provision a 0600 cvsthra_gw_ token.
+
+    Writes to a unique temp file, flushes/fsyncs, and uses atomic os.link() on POSIX
+    and NTFS so concurrent readers never observe an empty or partial token. Falls back
+    to O_CREAT | O_EXCL only if hardlinks are unsupported. On Windows, 0o600 sets only
+    the read-only bit; inherited parent-directory NTFS ACLs govern user isolation.
+    """
+    trimmed = configured_key.strip()
+    if trimmed and trimmed != DEFAULT_GATEWAY_API_KEY:
+        return trimmed
+
+    token_path = data_dir / ".gateway_token"
+    if token_path.is_symlink():
+        raise ValueError(f"Refusing symlinked gateway token path: {token_path}")
+    if token_path.exists():
+        existing = _read_regular_token_file(token_path)
+        if existing:
+            return existing
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        try:
+            os.chmod(data_dir, 0o700)
+        except OSError:
+            pass
+
+    token = f"cvsthra_gw_{secrets.token_urlsafe(32)}"
+    tmp_path = data_dir / f".gateway_token.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp_path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"{token}\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        if os.name == "posix":
+            os.chmod(tmp_path, 0o600)
+        try:
+            os.link(tmp_path, token_path)
+            return token
+        except FileExistsError:
+            existing = _read_regular_token_file(token_path)
+            if existing:
+                return existing
+            raise
+        except OSError:
+            pass
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    fallback_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(token_path, fallback_flags, 0o600)
+    except FileExistsError:
+        existing = _read_regular_token_file(token_path)
+        if existing:
+            return existing
+        raise
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(f"{token}\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    return token
