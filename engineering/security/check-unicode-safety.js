@@ -24,6 +24,7 @@ const ignoredDirs = new Set([
   '.turbo',
   '.cache',
   'coverage',
+  'dist',
   'venv',
 ]);
 

@@ -125,7 +125,7 @@ def test_credential_ref_resolver_strict_allowlist_and_no_secret_leak(monkeypatch
     assert env_res.masked_hint == "sk-o••••4321"
     assert secret_val not in env_res.model_dump_json()
 
-    missing_res = provider_pool.resolve_credential("env:MISSING_PROVIDER_KEY_XYZ")
+    missing_res = provider_pool.resolve_credential("env:ORP_PROVIDER_MISSING_XYZ")
     assert missing_res.present is False
 
     kc_res = provider_pool.resolve_credential(
@@ -143,6 +143,10 @@ def test_credential_ref_resolver_strict_allowlist_and_no_secret_leak(monkeypatch
         "file:///etc/passwd",
         "http://evil.example/key",
         "env:BAD;rm -rf /",
+        "env:GATEWAY_API_KEY",
+        "env:DATABASE_URL",
+        "env:JWT_SECRET",
+        "env:TELEGRAM_BOT_TOKEN",
         "keychain:../etc/passwd",
         "none:other",
     ):

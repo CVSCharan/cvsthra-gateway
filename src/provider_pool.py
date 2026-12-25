@@ -15,6 +15,36 @@ from src.config import Settings
 
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 _KEYCHAIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
+_DENIED_ENV_VARS = frozenset(
+    {
+        "GATEWAY_API_KEY",
+        "CVSTHRA_GATEWAY_API_KEY",
+        "DATABASE_URL",
+        "DIRECT_DATABASE_URL",
+        "JWT_SECRET",
+        "ORP_MASTER_KEY",
+        "CVSTHRA_MASTER_KEY",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+        "GITHUB_CLIENT_SECRET",
+        "GOOGLE_CLIENT_SECRET",
+        "IP_HASH_SALT",
+        "AWS_SECRET_ACCESS_KEY",
+    }
+)
+_ALLOWED_ENV_EXACT = frozenset(
+    {
+        "OPENROUTER_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "TEST_API_KEY",
+        "TEST_PROVIDER_KEY",
+        "TRI_KEY",
+        "MANUAL_KEY",
+    }
+)
+_ALLOWED_ENV_PREFIXES = ("ORP_PROVIDER_", "CVSTHRA_PROVIDER_")
 
 VALID_CONFIDENCE = {"verified", "estimated", "manual"}
 VALID_WINDOWS = {"5h", "daily", "weekly", "monthly"}
@@ -140,6 +170,10 @@ def parse_credential_ref(credential_ref: str) -> tuple[Literal["env", "keychain"
         env_name = ref[4:]
         if not _ENV_NAME_RE.fullmatch(env_name):
             raise ValueError(f"Invalid env credential reference: {env_name!r}")
+        if env_name in _DENIED_ENV_VARS or (
+            env_name not in _ALLOWED_ENV_EXACT and not env_name.startswith(_ALLOWED_ENV_PREFIXES)
+        ):
+            raise ValueError(f"Unauthorized env credential reference: {env_name!r}")
         return "env", env_name
     if ref.startswith("keychain:"):
         key_id = ref[9:]
