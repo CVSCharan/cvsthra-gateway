@@ -33,6 +33,7 @@ from src import (
     harness_opt,
     master_brain,
     mcp_registry,
+    meta_router,
     otel,
     provider_pool,
     responses_adapter,
@@ -1108,6 +1109,25 @@ def api_sync_provider_accounts() -> dict[str, Any]:
     return {"synced": res["synced"], "accounts": accounts}
 
 
+@app.post(
+    "/api/meta-router/select",
+    response_model=schemas.RouteDecisionResponse,
+    dependencies=[Depends(_verify_auth)],
+)
+async def api_meta_router_select(request: Request) -> dict[str, Any]:
+    """Read-only dry-run route selection preview (never reserves budget or resolves secrets)."""
+    body = await _read_json_body(request)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="JSON object expected")
+    try:
+        routing_req = meta_router.RoutingRequest(**body)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid routing request: {exc}") from exc
+    accounts = provider_pool.list_provider_accounts_sanitized(settings.db_path)
+    decision = meta_router.select_route(routing_req, accounts)
+    return decision.model_dump()
+
+
 @app.get(
     "/api/mcp-servers",
     response_model=schemas.McpServersListResponse,
@@ -1832,6 +1852,34 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
             payload["model"] = custom_model_name
     req_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
     started = time.monotonic()
+
+    meta_header = (
+        resolve_compat_header(request.headers, "X-CVSTHRA-Meta-Router", "X-ORP-Meta-Router") or ""
+    ).strip()
+    if meta_header == "1" or body.get("routing_policy") == "free_first":
+        routing_req = meta_router.RoutingRequest(
+            requested_model=str(body.get("model") or "router/auto"),
+            required_capabilities=(["tools"] if routed_body.get("tools") else [])
+            + (["streaming"] if routed_body.get("stream") else []),
+            free_only=not is_paid,
+            paid_fallback_permitted=bool(is_paid),
+            correlation_id=req_id,
+        )
+        accounts = provider_pool.list_provider_accounts_sanitized(settings.db_path)
+        decision = meta_router.select_route(routing_req, accounts)
+        if decision.selected_account_id is None:
+            raise HTTPException(
+                status_code=503,
+                detail=f"No eligible provider route: {', '.join(decision.reason_codes)}",
+            )
+        if decision.selected_provider == "ollama" and settings.ollama_base_url.strip():
+            return await _forward_to_ollama(
+                payload=payload,
+                requested_model=requested_model,
+                tags=tags,
+                started=started,
+                req_id=req_id,
+            )
 
     reservation_id: str | None = None
     if is_paid:

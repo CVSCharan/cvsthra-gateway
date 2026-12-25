@@ -1,0 +1,228 @@
+"""Phase 1A PR 3 tests: deterministic Meta Router, preview isolation, and failure taxonomy."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from src import db, gateway, meta_router, provider_pool
+
+_NOW = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _acct(
+    account_id: str,
+    *,
+    provider: str = "openrouter",
+    billing_class: str = "free_inference",
+    priority: int = 100,
+    status: str = "active",
+    credential_present: bool = True,
+    health_status: str = "healthy",
+    cooldown_until: str | None = None,
+    supports_vision: bool | None = None,
+    supports_tools: bool | None = True,
+    remaining_value: float | None = None,
+    confidence: str = "estimated",
+) -> provider_pool.ProviderAccountRecord:
+    return provider_pool.ProviderAccountRecord(
+        id=account_id,
+        provider=provider,
+        auth_type="api_key",
+        billing_class=billing_class,
+        label=account_id,
+        priority=priority,
+        status=status,
+        requires_payment_method=False,
+        credential_ref=f"env:ORP_PROVIDER_{provider.upper()}_KEY",
+        credential_present=credential_present,
+        credential_hint="sk-t••••1234" if credential_present else "",
+        source="manual",
+        health=provider_pool.HealthObservation(
+            health_status=health_status,  # type: ignore[arg-type]
+            cooldown_until=cooldown_until,
+            updated_at=_NOW.isoformat(),
+        ),
+        capabilities=provider_pool.CapabilityMatrix(
+            supports_streaming=True,
+            supports_tools=supports_tools,
+            supports_structured_output=True,
+            supports_vision=supports_vision,
+            provenance="test",
+            observed_at=_NOW.isoformat(),
+        ),
+        usage_windows=(
+            [
+                provider_pool.UsageObservation(
+                    window_type="daily",
+                    remaining_value=remaining_value,
+                    confidence=confidence,  # type: ignore[arg-type]
+                    source_provenance="test",
+                    observed_at=_NOW.isoformat(),
+                )
+            ]
+            if remaining_value is not None or confidence != "estimated"
+            else []
+        ),
+        created_at=_NOW.isoformat(),
+        updated_at=_NOW.isoformat(),
+    )
+
+
+def test_eligibility_privacy_capabilities_cooldown_and_quota() -> None:
+    """Verify mandatory eligibility gates filter before ranking preferences."""
+    accounts = [
+        _acct("acc:disabled", status="disabled", priority=1),
+        _acct("acc:nocred", credential_present=False, priority=1),
+        _acct(
+            "acc:cooldown",
+            health_status="cooldown",
+            cooldown_until=(_NOW + timedelta(minutes=5)).isoformat(),
+            priority=1,
+        ),
+        _acct("acc:exhausted", remaining_value=0.0, confidence="verified", priority=1),
+        _acct("acc:novision", supports_vision=False, priority=1),
+        _acct("acc:paid", billing_class="byok", supports_vision=True, priority=1),
+        _acct("acc:free_ok", billing_class="free_inference", supports_vision=True, priority=50),
+    ]
+    req = meta_router.RoutingRequest(
+        requested_model="router/auto",
+        required_capabilities=["vision"],
+        free_only=True,
+        paid_fallback_permitted=False,
+        correlation_id="corr-1",
+    )
+    decision = meta_router.select_route(req, accounts, now=_NOW)
+    assert decision.selected_account_id == "acc:free_ok"
+    assert decision.quota_enforcement == "advisory"
+    rejected_codes = {r.account_id: r.reason_code for r in decision.rejections}
+    assert rejected_codes["acc:disabled"] == "account_disabled"
+    assert rejected_codes["acc:nocred"] == "credential_missing"
+    assert rejected_codes["acc:cooldown"] == "cooldown_active"
+    assert rejected_codes["acc:exhausted"] == "quota_exhausted:daily"
+    assert rejected_codes["acc:novision"] == "capability_unsupported:vision"
+    assert rejected_codes["acc:paid"] == "paid_fallback_disallowed"
+
+
+def test_unknown_capability_and_local_only_policy() -> None:
+    """Unknown capabilities (None) are rejected when allow_unknown_capabilities=False."""
+    accounts = [
+        _acct(
+            "or:unknown",
+            provider="openrouter",
+            billing_class="free_inference",
+            supports_vision=None,
+            priority=10,
+        ),
+        _acct(
+            "ol:local",
+            provider="ollama",
+            billing_class="local_inference",
+            supports_vision=True,
+            priority=50,
+        ),
+    ]
+    strict_req = meta_router.RoutingRequest(
+        required_capabilities=["vision"],
+        allow_unknown_capabilities=False,
+    )
+    d1 = meta_router.select_route(strict_req, accounts, now=_NOW)
+    assert d1.selected_account_id == "ol:local"
+
+    local_req = meta_router.RoutingRequest(local_only=True)
+    d2 = meta_router.select_route(local_req, accounts, now=_NOW)
+    assert d2.selected_account_id == "ol:local"
+    assert any(r.reason_code == "privacy_local_only" for r in d2.rejections)
+
+
+def test_deterministic_tie_breaking_and_no_eligible_candidates() -> None:
+    """Equal-ranked candidates break ties deterministically by (priority, id)."""
+    a = _acct("acct:b", billing_class="free_inference", priority=10)
+    b = _acct("acct:a", billing_class="free_inference", priority=10)
+    d = meta_router.select_route(meta_router.RoutingRequest(), [a, b], now=_NOW)
+    assert d.selected_account_id == "acct:a"
+
+    none_d = meta_router.select_route(meta_router.RoutingRequest(local_only=True), [a], now=_NOW)
+    assert none_d.selected_account_id is None
+    assert "no_eligible_candidates" in none_d.reason_codes
+
+
+def test_failure_classification_preserves_unknown_and_ambiguous_outcomes() -> None:
+    """402/403/5xx/timeout/partial_stream never falsely claim retry_safe=True."""
+    assert meta_router.classify_provider_failure(stage="pre_dispatch").retry_safe is True
+    assert meta_router.classify_provider_failure(stage="timeout").retry_safe is False
+    assert meta_router.classify_provider_failure(stage="stream_partial").retry_safe is False
+    assert meta_router.classify_provider_failure(status_code=401).health_status == "auth_error"
+    assert meta_router.classify_provider_failure(status_code=402).retry_safe is None
+    assert meta_router.classify_provider_failure(status_code=403).retry_safe is None
+    assert meta_router.classify_provider_failure(status_code=503).retry_safe is None
+    f429 = meta_router.classify_provider_failure(status_code=429, retry_after_seconds=30, now=_NOW)
+    assert f429.health_status == "cooldown"
+    assert f429.cooldown_until is not None
+
+
+def test_read_only_route_preview_endpoint_no_budget_or_secret_leak(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """POST /api/meta-router/select is authenticated, read-only, and redacts all secrets."""
+    db_path = tmp_path / "pr3.db"
+    db.init_db(db_path)
+    secret = "test-cred-redaction-check"
+    monkeypatch.setenv("ORP_PROVIDER_CUSTOM1_KEY", secret)
+    with db.get_connection(db_path) as conn:
+        provider_pool._upsert_account_row(
+            conn,
+            account_id="custom:custom1",
+            provider="custom1",
+            auth_type="api_key",
+            billing_class="free_inference",
+            label="Custom Free",
+            priority=10,
+            status="active",
+            credential_ref="env:ORP_PROVIDER_CUSTOM1_KEY",
+            source="manual",
+            now_iso=_NOW.isoformat(),
+        )
+
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+    client = TestClient(gateway.app)
+
+    assert client.post("/api/meta-router/select", json={}).status_code == 401
+    res = client.post(
+        "/api/meta-router/select",
+        headers={"Authorization": "Bearer test-key"},
+        json={"requested_model": "router/auto", "free_only": True},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["selected_account_id"] == "custom:custom1"
+    assert body["quota_enforcement"] == "advisory"
+    assert secret not in json.dumps(body)
+    assert db.get_month_spend(db_path) == 0.0
+
+
+def test_execution_revalidation_blocks_before_budget_when_no_route(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When Meta Router is active and no account is eligible, execution fails 503 before budget."""
+    db_path = tmp_path / "exec.db"
+    db.init_db(db_path)
+    monkeypatch.setattr(gateway.settings, "db_path", db_path)
+    monkeypatch.setattr(gateway.settings, "gateway_api_key", "test-key")
+    client = TestClient(gateway.app)
+
+    res = client.post(
+        "/v1/chat/completions",
+        headers={
+            "Authorization": "Bearer test-key",
+            "X-CVSTHRA-Meta-Router": "1",
+        },
+        json={"model": "router/coding", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert res.status_code == 503
+    assert "No eligible provider route" in res.json()["detail"]
+    assert db.get_month_spend(db_path) == 0.0
