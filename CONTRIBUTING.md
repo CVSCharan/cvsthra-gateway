@@ -1,13 +1,13 @@
-# Contributing to ORP Gateway
+# Contributing to CVSTHRA Gateway
 
-Thank you for your interest in contributing to **ORP Gateway**!
+Thank you for your interest in contributing to **CVSTHRA Gateway**!
 
 ## Development Setup
 
 1. Fork the repository and clone your fork:
    ```bash
-   git clone https://github.com/<your-username>/orp-gateway.git
-   cd orp-gateway
+   git clone https://github.com/<your-username>/cvsthra-gateway.git
+   cd cvsthra-gateway
    uv sync --locked
    ```
 2. Create a feature branch from `main`:

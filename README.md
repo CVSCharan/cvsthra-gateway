@@ -1,14 +1,19 @@
-# ORP Gateway
+# CVSTHRA Gateway
 
-**Your local control layer for AI development.**
+[![CI](https://github.com/CVSCharan/cvsthra-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CVSCharan/cvsthra-gateway/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-6366F1.svg)](./LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](https://www.python.org/)
 
-**ORP Gateway** sits between your AI coding tools and model providers. It routes requests across models, tracks usage and costs locally, and applies configurable guardrails—all through a loopback gateway (`127.0.0.1:4000`) and an integrated developer workspace.
+**Open routing. Unified intelligence.** — Your local-first control layer for AI development.
 
-> **Part of Open Router Platform (ORP):**
-> - **`orp-gateway` (Local Edition · this repo):** Local model routing, model intelligence, developer integrations, and SQLite FinOps.
-> - **[`orp-cloud`](https://github.com/CVSCharan/orp-cloud) (Cloud Edition):** Multi-tenant BYOK control plane, centralized usage governance, remote MCP, and sandbox-based job orchestration.
+**CVSTHRA Gateway** sits between your AI coding tools and model providers. It routes requests across OpenRouter, custom providers, and local inference (Ollama), tracks usage and costs locally in SQLite, and applies configurable guardrails—all through a loopback gateway (`127.0.0.1:4000`) and an integrated developer workspace.
+
+> **Part of the CVSTHRA Ecosystem:**
+> - **`cvsthra-gateway` (Local Edition · this repo):** Local free-first Meta Router, model intelligence, developer integrations, and SQLite FinOps.
+> - **[`cvsthra-cloud`](https://github.com/CVSCharan/cvsthra-cloud) (Cloud Edition):** Multi-tenant BYOK control plane, centralized usage governance, remote MCP, and sandbox-based job orchestration.
+> - **Legacy Compatibility:** Existing `orp-gateway` CLI commands, `ORP_*` environment variables, `X-ORP-*` headers, and `~/.config/orp-gateway` paths remain fully supported.
 >
-> *Independent open-source notice: ORP is an independent MIT-licensed project. It integrates with OpenRouter as an upstream model provider and is not affiliated with or endorsed by OpenRouter.*
+> *Independent open-source notice: CVSTHRA is an independent MIT-licensed project. It integrates with OpenRouter as an upstream model provider and is not affiliated with or endorsed by OpenRouter.*
 
 ---
 
@@ -40,28 +45,28 @@
 ### 1. Install
 ```bash
 # Option A: Zero-clone global install via uv
-uv tool install git+https://github.com/CVSCharan/orp-gateway.git
+uv tool install git+https://github.com/CVSCharan/cvsthra-gateway.git
 
 # Option B: Clone & install locked dependencies for local development
-git clone https://github.com/CVSCharan/orp-gateway.git
-cd orp-gateway
+git clone https://github.com/CVSCharan/cvsthra-gateway.git
+cd cvsthra-gateway
 uv sync --locked
 ```
 
-> **Optional OTel instrumentation:** the default install is unchanged. To enable Phase 1 GenAI spans, install the optional extra (`uv sync --extra otel`), configure an OpenTelemetry SDK/provider/exporter in your embedding environment (the gateway installs none; with no SDK every span is a no-op and nothing is exported), and set `ORP_OTEL_ENABLED=true` (optional `ORP_OTEL_SERVICE_NAME`, default `orp-gateway`). See [docs/otel-phase1-spec.md](./docs/otel-phase1-spec.md).
+> **Optional OTel instrumentation:** the default install is unchanged. To enable Phase 1 GenAI spans, install the optional extra (`uv sync --extra otel` — current package identifier `orp-gateway[otel]`), configure an OpenTelemetry SDK/provider/exporter in your embedding environment (the gateway installs none; with no SDK every span is a no-op and nothing is exported), and set `CVSTHRA_OTEL_ENABLED=true` (or legacy `ORP_OTEL_ENABLED=true`; optional `CVSTHRA_OTEL_SERVICE_NAME`, default `cvsthra-gateway`). See [docs/otel-phase1-spec.md](./docs/otel-phase1-spec.md).
 
 ### 2. Initialize & Start
 ```bash
-# 1-command setup (writes ~/.config/orp-gateway/.env & starts background OS daemon)
-orp-gateway setup
+# 1-command setup (writes .env & starts background OS daemon)
+cvsthra-gateway setup
 
-# Or run manually inside a cloned repo:
-uv run orp-gateway init
-uv run orp-gateway doctor --network
-uv run orp-gateway serve
+# Or run manually inside a cloned repo (legacy `orp-gateway` alias also works):
+uv run cvsthra-gateway init
+uv run cvsthra-gateway doctor --network
+uv run cvsthra-gateway serve
 ```
 - **Web Cockpit:** Open `http://127.0.0.1:4000/` (auto-connects when `GATEWAY_API_KEY` is set in `.env`, or paste your key and click **Connect**).
-- **Connect IDEs in 1 Command:** `orp-gateway connect <opencode|claude|cursor|continue>` (creates automatic `.bak` backups before merging config).
+- **Connect IDEs in 1 Command:** `cvsthra-gateway connect <opencode|claude|cursor|continue>` (creates automatic `.bak` backups before merging config).
 
 ---
 
@@ -69,22 +74,22 @@ uv run orp-gateway serve
 
 | Command | Description |
 | :--- | :--- |
-| `orp-gateway setup` | One-command `gh`-style setup (`~/.config/orp-gateway/.env` + background OS daemon). |
-| `orp-gateway init` | Creates `.env`, generates `GATEWAY_API_KEY`, and initializes SQLite & log directories. |
-| `orp-gateway serve` | Starts the local gateway & Web UI strictly on loopback (`127.0.0.1` or `::1`). Auto-loads `.env` into the process environment (no `uvicorn --env-file` needed). Pass `--debug` for verbose request/auth/config diagnostics (or `ORP_DEBUG=1`). |
-| `orp-gateway doctor` | Checks Python `>=3.11`, `.env`, port `4000`, and writable dirs (`--network` tests OpenRouter; `--bundle` exports sanitized JSON diagnostics). |
-| `orp-gateway spend` | Summarizes SQLite monthly spend, cached-token savings, and role/model breakdowns (`--live` syncs OpenRouter). |
-| `orp-gateway budget` | Views or adjusts monthly soft/hard USD budget caps (`--soft`, `--cap`) in `.env` and SQLite. |
-| `orp-gateway mcp` | Runs the stdio MCP server exposing budget, Master Brain Top-5, `orp_recommend_model`, and `.worktrees/` tools. |
-| `orp-gateway brain` | Runs Master Brain categorized catalog & Top-5 rankings (`--refresh`, `--category`). |
-| `orp-gateway sync-models` | Checks `GET /api/v1/models` for new releases, price drops, and deprecations (`--apply` for `:free`). |
-| `orp-gateway smoke-test` | Runs 4-case validation (`tool_call`, `diff_edit`, `json_mode`, `reasoning`) before promoting models. |
-| `orp-gateway service` | Installs/uninstalls native OS autostart (`install [--dry-run]`, `uninstall`). |
-| `orp-gateway update` | Pulls latest verified release tag (`v*`), runs `pytest`, and rolls back on failure. |
-| `orp-gateway rank` | Displays UCB1 outcome-feedback rankings per role from SQLite telemetry. |
-| `orp-gateway digest` | Prints daily FinOps analytics digest (`--send` pushes to Telegram). |
-| `orp-gateway worktree` | Manages ParaDev-style isolated `.worktrees/` (`create`, `list`, `diff`, `merge`, `remove`). |
-| `orp-gateway connect <ide>` | Auto-configures `opencode`, `claude`, `cursor`, or `continue` with `.bak` backup. |
+| `cvsthra-gateway setup` | One-command `gh`-style setup (configures `.env` + background OS daemon). |
+| `cvsthra-gateway init` | Creates `.env`, generates `GATEWAY_API_KEY`, and initializes SQLite & log directories. |
+| `cvsthra-gateway serve` | Starts the local gateway & Web UI strictly on loopback (`127.0.0.1` or `::1`). Auto-loads `.env` into the process environment. Pass `--debug` for verbose request/auth/config diagnostics (or `CVSTHRA_DEBUG=1` / `ORP_DEBUG=1`). |
+| `cvsthra-gateway doctor` | Checks Python `>=3.11`, `.env`, port `4000`, and writable dirs (`--network` tests OpenRouter; `--bundle` exports sanitized JSON diagnostics). |
+| `cvsthra-gateway spend` | Summarizes SQLite monthly spend, cached-token savings, and role/model breakdowns (`--live` syncs OpenRouter). |
+| `cvsthra-gateway budget` | Views or adjusts monthly soft/hard USD budget caps (`--soft`, `--cap`) in `.env` and SQLite. |
+| `cvsthra-gateway mcp` | Runs the stdio MCP server exposing budget, Master Brain Top-5, `cvsthra_recommend_model` (`orp_recommend_model` alias), and `.worktrees/` tools. |
+| `cvsthra-gateway brain` | Runs Master Brain categorized catalog & Top-5 rankings (`--refresh`, `--category`). |
+| `cvsthra-gateway sync-models` | Checks `GET /api/v1/models` for new releases, price drops, and deprecations (`--apply` for `:free`). |
+| `cvsthra-gateway smoke-test` | Runs 4-case validation (`tool_call`, `diff_edit`, `json_mode`, `reasoning`) before promoting models. |
+| `cvsthra-gateway service` | Installs/uninstalls native OS autostart (`install [--dry-run]`, `uninstall`). |
+| `cvsthra-gateway update` | Pulls latest verified release tag (`v*`), runs `pytest`, and rolls back on failure. |
+| `cvsthra-gateway rank` | Displays UCB1 outcome-feedback rankings per role from SQLite telemetry. |
+| `cvsthra-gateway digest` | Prints daily FinOps analytics digest (`--send` pushes to Telegram). |
+| `cvsthra-gateway worktree` | Manages ParaDev-style isolated `.worktrees/` (`create`, `list`, `diff`, `merge`, `remove`). |
+| `cvsthra-gateway connect <ide>` | Auto-configures `opencode`, `claude`, `cursor`, or `continue` with `.bak` backup. |
 
 ---
 
@@ -114,7 +119,7 @@ uv run orp-gateway serve
 ## Repository Structure
 
 ```text
-orp-gateway/
+cvsthra-gateway/
 ├── src/
 │   ├── gateway.py           # FastAPI proxy (/v1/chat/completions, /v1/messages, /v1/responses), /api/*, & Web UI
 │   ├── hermes_bridge.py     # Hermes Agent CLI detection & sanitized SSE subprocess bridge
