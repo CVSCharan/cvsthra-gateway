@@ -79,6 +79,17 @@ def serialize_device_pairing_start_payload(
     return payload
 
 
+def _parse_retry_after(resp: httpx.Response, *, max_retry_after_s: float = 2.0) -> float | None:
+    raw = resp.headers.get("retry-after", "").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    return max(0.0, min(val, max_retry_after_s))
+
+
 def _request_with_retry(
     http: httpx.Client,
     method: str,
@@ -86,20 +97,29 @@ def _request_with_retry(
     *,
     max_attempts: int = 3,
     backoff_base_s: float = 0.05,
+    retry_on_transport_error: bool = True,
+    max_retry_after_s: float = 2.0,
     **kwargs: Any,
 ) -> httpx.Response:
-    """Execute HTTP request with bounded retries/backoff on transient 5xx/429/network errors."""
+    """Execute HTTP request with bounded retries/backoff on safe retryable failures.
+
+    Non-idempotent or single-use mutations (pairing/exchange, self/rotate) must set
+    `retry_on_transport_error=False` to avoid blind replay after an ambiguous server commit.
+    """
     last_exc: Exception | None = None
     for attempt in range(max_attempts):
         try:
             resp = http.request(method, url, **kwargs)
             if resp.status_code in (429, 502, 503, 504) and attempt < max_attempts - 1:
-                time.sleep(backoff_base_s * (2**attempt))
+                delay = _parse_retry_after(resp, max_retry_after_s=max_retry_after_s)
+                if delay is None:
+                    delay = backoff_base_s * (2**attempt)
+                time.sleep(delay)
                 continue
             return resp
         except httpx.TransportError as exc:
             last_exc = exc
-            if attempt < max_attempts - 1:
+            if retry_on_transport_error and attempt < max_attempts - 1:
                 time.sleep(backoff_base_s * (2**attempt))
                 continue
             raise
@@ -220,6 +240,7 @@ def complete_pairing(
             http,
             "POST",
             f"{base}/api/devices/pairing/exchange",
+            retry_on_transport_error=False,
             json={
                 "pairing_code": pairing_code,
                 "code_verifier": code_verifier,
@@ -267,15 +288,22 @@ def rotate_device_credential(
     idem = idempotency_key or str(uuid.uuid4())
     http = client or httpx.Client(timeout=15.0)
     try:
-        resp = _request_with_retry(
-            http,
-            "POST",
-            f"{meta.cloud_url}/api/devices/self/rotate",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Idempotency-Key": idem,
-            },
-        )
+        try:
+            resp = _request_with_retry(
+                http,
+                "POST",
+                f"{meta.cloud_url}/api/devices/self/rotate",
+                retry_on_transport_error=False,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Idempotency-Key": idem,
+                },
+            )
+        except httpx.TransportError as exc:
+            raise DeviceReauthorizationRequiredError(
+                "Network interrupted during credential rotation; server state may have rotated. "
+                "Re-link cleanly with `cvsthra cloud link`."
+            ) from exc
         if resp.status_code in (401, 409):
             raise DeviceReauthorizationRequiredError(
                 "Device credential was revoked, expired, or rotated in an interrupted attempt; "
