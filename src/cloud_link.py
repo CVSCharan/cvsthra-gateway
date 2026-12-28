@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,6 +19,16 @@ import httpx
 
 from src.credential_vault import CredentialVault, select_credential_vault
 from src.installation import ensure_installation_id
+
+ALLOWED_DEVICE_SCOPES: tuple[str, ...] = (
+    "device:sync:read",
+    "device:sync:write",
+    "device:usage:report",
+)
+
+
+class DeviceReauthorizationRequiredError(RuntimeError):
+    """Raised when a device credential is revoked, expired, or stranded after rotation."""
 
 
 @dataclass(frozen=True)
@@ -45,6 +56,55 @@ def _vault_account(installation_id: str) -> str:
 
 def _metadata_path(data_dir: Path) -> Path:
     return data_dir / "cloud_link.json"
+
+
+def serialize_device_pairing_start_payload(
+    *,
+    installation_id: str,
+    code_challenge: str,
+    device_name: str,
+    platform: str,
+    scopes: list[str] | None = None,
+) -> dict[str, Any]:
+    """Explicit allowlisted serializer for /api/devices/pairing/start (never raw config/keys)."""
+    payload: dict[str, Any] = {
+        "installation_id": str(uuid.UUID(installation_id)),
+        "code_challenge": str(code_challenge),
+        "device_name": str(device_name)[:120],
+        "platform": platform if platform in ("darwin", "linux", "win32", "unknown") else "unknown",
+    }
+    if scopes is not None:
+        allowed = set(ALLOWED_DEVICE_SCOPES)
+        payload["scopes"] = [s for s in scopes if s in allowed]
+    return payload
+
+
+def _request_with_retry(
+    http: httpx.Client,
+    method: str,
+    url: str,
+    *,
+    max_attempts: int = 3,
+    backoff_base_s: float = 0.05,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Execute HTTP request with bounded retries/backoff on transient 5xx/429/network errors."""
+    last_exc: Exception | None = None
+    for attempt in range(max_attempts):
+        try:
+            resp = http.request(method, url, **kwargs)
+            if resp.status_code in (429, 502, 503, 504) and attempt < max_attempts - 1:
+                time.sleep(backoff_base_s * (2**attempt))
+                continue
+            return resp
+        except httpx.TransportError as exc:
+            last_exc = exc
+            if attempt < max_attempts - 1:
+                time.sleep(backoff_base_s * (2**attempt))
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
 
 
 def load_cloud_link_metadata(data_dir: Path) -> CloudLinkMetadata | None:
@@ -109,23 +169,23 @@ def start_pairing(
     cloud_url: str,
     data_dir: Path,
     device_name: str = "CVSTHRA Gateway",
+    scopes: list[str] | None = None,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
     """Initiate PKCE pairing with Cloud and return pairing_token + code_verifier."""
     installation_id = ensure_installation_id(data_dir)
     code_verifier, code_challenge = generate_pkce_pair()
     base = cloud_url.rstrip("/")
+    payload = serialize_device_pairing_start_payload(
+        installation_id=installation_id,
+        code_challenge=code_challenge,
+        device_name=device_name,
+        platform=_normalize_platform(),
+        scopes=scopes,
+    )
     http = client or httpx.Client(timeout=15.0)
     try:
-        resp = http.post(
-            f"{base}/api/devices/pairing/start",
-            json={
-                "installation_id": installation_id,
-                "code_challenge": code_challenge,
-                "device_name": device_name,
-                "platform": _normalize_platform(),
-            },
-        )
+        resp = _request_with_retry(http, "POST", f"{base}/api/devices/pairing/start", json=payload)
         resp.raise_for_status()
         body = resp.json()
         return {
@@ -156,13 +216,15 @@ def complete_pairing(
     base = cloud_url.rstrip("/")
     http = client or httpx.Client(timeout=15.0)
     try:
-        resp = http.post(
+        resp = _request_with_retry(
+            http,
+            "POST",
             f"{base}/api/devices/pairing/exchange",
             json={
                 "pairing_code": pairing_code,
                 "code_verifier": code_verifier,
                 "installation_id": installation_id,
-                "device_name": device_name,
+                "device_name": str(device_name)[:120],
                 "platform": _normalize_platform(),
             },
         )
@@ -190,6 +252,7 @@ def rotate_device_credential(
     data_dir: Path,
     vault: CredentialVault | None = None,
     client: httpx.Client | None = None,
+    idempotency_key: str | None = None,
 ) -> CloudLinkMetadata:
     """Rotate the linked Cloud device credential atomically using Idempotency-Key."""
     meta = load_cloud_link_metadata(data_dir)
@@ -198,16 +261,26 @@ def rotate_device_credential(
     active_vault = vault or select_credential_vault(data_dir)
     token = active_vault.get_secret(_vault_account(meta.installation_id))
     if not token:
-        raise RuntimeError("Device token missing from credential vault; run `cvsthra cloud link`.")
+        raise DeviceReauthorizationRequiredError(
+            "Device token missing from credential vault; run `cvsthra cloud link`."
+        )
+    idem = idempotency_key or str(uuid.uuid4())
     http = client or httpx.Client(timeout=15.0)
     try:
-        resp = http.post(
+        resp = _request_with_retry(
+            http,
+            "POST",
             f"{meta.cloud_url}/api/devices/self/rotate",
             headers={
                 "Authorization": f"Bearer {token}",
-                "Idempotency-Key": str(uuid.uuid4()),
+                "Idempotency-Key": idem,
             },
         )
+        if resp.status_code in (401, 409):
+            raise DeviceReauthorizationRequiredError(
+                "Device credential was revoked, expired, or rotated in an interrupted attempt; "
+                "re-link cleanly with `cvsthra cloud link`."
+            )
         resp.raise_for_status()
         data = resp.json()
         active_vault.set_secret(_vault_account(meta.installation_id), data["device_token"])
@@ -249,7 +322,9 @@ def unlink_cloud_device(
     if meta and token and not local_only:
         http = client or httpx.Client(timeout=15.0)
         try:
-            resp = http.post(
+            resp = _request_with_retry(
+                http,
+                "POST",
                 f"{meta.cloud_url}/api/devices/self/unlink",
                 headers={"Authorization": f"Bearer {token}"},
             )
@@ -299,7 +374,9 @@ def get_cloud_status(
             return result
         http = client or httpx.Client(timeout=10.0)
         try:
-            resp = http.get(
+            resp = _request_with_retry(
+                http,
+                "GET",
                 f"{meta.cloud_url}/api/devices/self",
                 headers={"Authorization": f"Bearer {token}"},
             )
