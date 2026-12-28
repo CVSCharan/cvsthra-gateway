@@ -798,6 +798,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     conn_p.add_argument("--port", type=int, default=4000, help="Gateway loopback port")
     conn_p.add_argument("--dry-run", action="store_true", help="Preview config without writing")
+
+    cloud_p = sub.add_parser("cloud", help="Link, unlink, rotate, or inspect CVSTHRA Cloud status")
+    cloud_sub = cloud_p.add_subparsers(dest="cloud_action", required=True)
+    link_p = cloud_sub.add_parser("link", help="Pair this Gateway installation with CVSTHRA Cloud")
+    link_p.add_argument("--cloud-url", default="https://api.cvsthra.dev", help="Cloud API URL")
+    link_p.add_argument("--device-name", default="CVSTHRA Gateway", help="Display name for device")
+    link_p.add_argument(
+        "--pairing-code", default="", help="Approved pairing code (non-interactive)"
+    )
+    link_p.add_argument("--code-verifier", default="", help="PKCE verifier matching pairing_token")
+
+    unlink_p = cloud_sub.add_parser("unlink", help="Unlink this Gateway from CVSTHRA Cloud")
+    unlink_p.add_argument(
+        "--local-only",
+        action="store_true",
+        help="Clear local Cloud link without claiming server-side revocation",
+    )
+
+    status_p = cloud_sub.add_parser("status", help="Show installation ID and Cloud link status")
+    status_p.add_argument("--verify", action="store_true", help="Verify credential against Cloud")
+
+    cloud_sub.add_parser("rotate", help="Rotate the linked Cloud device credential")
     return parser
 
 
@@ -884,6 +906,87 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cmd_mcp()
     if args.command == "connect":
         return cmd_connect(target=args.target, port=args.port, dry_run=args.dry_run)
+    if args.command == "cloud":
+        return cmd_cloud(args)
+    return 1
+
+
+def cmd_cloud(args: argparse.Namespace) -> int:
+    """Handle `cvsthra cloud link|unlink|status|rotate` commands."""
+    from src.cloud_link import (
+        complete_pairing,
+        get_cloud_status,
+        rotate_device_credential,
+        start_pairing,
+        unlink_cloud_device,
+    )
+
+    settings = Settings()
+    action = args.cloud_action
+    if action == "status":
+        status = get_cloud_status(data_dir=settings.data_dir, verify_remote=bool(args.verify))
+        print(json.dumps(status, indent=2))
+        return 0
+    if action == "unlink":
+        res = unlink_cloud_device(data_dir=settings.data_dir, local_only=bool(args.local_only))
+        print(json.dumps(res, indent=2))
+        return 0
+    if action == "rotate":
+        meta = rotate_device_credential(data_dir=settings.data_dir)
+        print(
+            json.dumps(
+                {
+                    "rotated": True,
+                    "cloud_device_id": meta.cloud_device_id,
+                    "token_prefix": meta.token_prefix,
+                    "expires_at": meta.expires_at,
+                },
+                indent=2,
+            )
+        )
+        return 0
+    if action == "link":
+        if args.pairing_code and args.code_verifier:
+            meta = complete_pairing(
+                cloud_url=args.cloud_url,
+                data_dir=settings.data_dir,
+                pairing_code=args.pairing_code,
+                code_verifier=args.code_verifier,
+                device_name=args.device_name,
+            )
+            print(
+                json.dumps(
+                    {
+                        "linked": True,
+                        "cloud_device_id": meta.cloud_device_id,
+                        "installation_id": meta.installation_id,
+                        "token_prefix": meta.token_prefix,
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        started = start_pairing(
+            cloud_url=args.cloud_url,
+            data_dir=settings.data_dir,
+            device_name=args.device_name,
+        )
+        print(
+            json.dumps(
+                {
+                    "installation_id": started["installation_id"],
+                    "pairing_token": started["pairing_token"],
+                    "code_verifier": started["code_verifier"],
+                    "expires_at": started["expires_at"],
+                    "next": (
+                        "Approve pairing_token in Cloud, then run "
+                        "`cvsthra cloud link --pairing-code ... --code-verifier ...`"
+                    ),
+                },
+                indent=2,
+            )
+        )
+        return 0
     return 1
 
 

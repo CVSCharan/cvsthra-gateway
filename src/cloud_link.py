@@ -1,0 +1,317 @@
+"""Cloud PKCE pairing, linking, status, rotation, and offline-safe unlinking."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+import sys
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from src.credential_vault import CredentialVault, select_credential_vault
+from src.installation import ensure_installation_id
+
+
+@dataclass(frozen=True)
+class CloudLinkMetadata:
+    cloud_url: str
+    cloud_device_id: str
+    installation_id: str
+    token_prefix: str
+    scopes: list[str]
+    expires_at: str
+    linked_at: str
+
+
+def generate_pkce_pair() -> tuple[str, str]:
+    """Generate RFC 7636 S256 (code_verifier, code_challenge)."""
+    verifier = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def _vault_account(installation_id: str) -> str:
+    return f"cloud-device-token:{installation_id}"
+
+
+def _metadata_path(data_dir: Path) -> Path:
+    return data_dir / "cloud_link.json"
+
+
+def load_cloud_link_metadata(data_dir: Path) -> CloudLinkMetadata | None:
+    path = _metadata_path(data_dir)
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlinked cloud_link.json: {path}")
+    if not path.exists():
+        return None
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return CloudLinkMetadata(
+        cloud_url=raw["cloud_url"],
+        cloud_device_id=raw["cloud_device_id"],
+        installation_id=raw["installation_id"],
+        token_prefix=raw["token_prefix"],
+        scopes=list(raw.get("scopes", [])),
+        expires_at=raw["expires_at"],
+        linked_at=raw["linked_at"],
+    )
+
+
+def save_cloud_link_metadata(data_dir: Path, meta: CloudLinkMetadata) -> None:
+    path = _metadata_path(data_dir)
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlinked cloud_link.json: {path}")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                {
+                    "cloud_url": meta.cloud_url,
+                    "cloud_device_id": meta.cloud_device_id,
+                    "installation_id": meta.installation_id,
+                    "token_prefix": meta.token_prefix,
+                    "scopes": meta.scopes,
+                    "expires_at": meta.expires_at,
+                    "linked_at": meta.linked_at,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def _normalize_platform() -> str:
+    if sys.platform == "darwin":
+        return "darwin"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    if sys.platform in ("win32", "cygwin"):
+        return "win32"
+    return "unknown"
+
+
+def start_pairing(
+    *,
+    cloud_url: str,
+    data_dir: Path,
+    device_name: str = "CVSTHRA Gateway",
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Initiate PKCE pairing with Cloud and return pairing_token + code_verifier."""
+    installation_id = ensure_installation_id(data_dir)
+    code_verifier, code_challenge = generate_pkce_pair()
+    base = cloud_url.rstrip("/")
+    http = client or httpx.Client(timeout=15.0)
+    try:
+        resp = http.post(
+            f"{base}/api/devices/pairing/start",
+            json={
+                "installation_id": installation_id,
+                "code_challenge": code_challenge,
+                "device_name": device_name,
+                "platform": _normalize_platform(),
+            },
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        return {
+            "installation_id": installation_id,
+            "code_verifier": code_verifier,
+            "pairing_token": body["pairing_token"],
+            "expires_at": body["expires_at"],
+            "scopes": body.get("scopes", []),
+        }
+    finally:
+        if client is None:
+            http.close()
+
+
+def complete_pairing(
+    *,
+    cloud_url: str,
+    data_dir: Path,
+    pairing_code: str,
+    code_verifier: str,
+    device_name: str = "CVSTHRA Gateway",
+    vault: CredentialVault | None = None,
+    client: httpx.Client | None = None,
+) -> CloudLinkMetadata:
+    """Exchange pairing_code + PKCE code_verifier and persist token in OS vault."""
+    installation_id = ensure_installation_id(data_dir)
+    active_vault = vault or select_credential_vault(data_dir)
+    base = cloud_url.rstrip("/")
+    http = client or httpx.Client(timeout=15.0)
+    try:
+        resp = http.post(
+            f"{base}/api/devices/pairing/exchange",
+            json={
+                "pairing_code": pairing_code,
+                "code_verifier": code_verifier,
+                "installation_id": installation_id,
+                "device_name": device_name,
+                "platform": _normalize_platform(),
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        active_vault.set_secret(_vault_account(installation_id), data["device_token"])
+        meta = CloudLinkMetadata(
+            cloud_url=base,
+            cloud_device_id=data["device_id"],
+            installation_id=installation_id,
+            token_prefix=data["token_prefix"],
+            scopes=list(data.get("scopes", [])),
+            expires_at=data["expires_at"],
+            linked_at=datetime.now(timezone.utc).isoformat(),
+        )
+        save_cloud_link_metadata(data_dir, meta)
+        return meta
+    finally:
+        if client is None:
+            http.close()
+
+
+def rotate_device_credential(
+    *,
+    data_dir: Path,
+    vault: CredentialVault | None = None,
+    client: httpx.Client | None = None,
+) -> CloudLinkMetadata:
+    """Rotate the linked Cloud device credential atomically using Idempotency-Key."""
+    meta = load_cloud_link_metadata(data_dir)
+    if meta is None:
+        raise RuntimeError("Gateway is not linked to CVSTHRA Cloud.")
+    active_vault = vault or select_credential_vault(data_dir)
+    token = active_vault.get_secret(_vault_account(meta.installation_id))
+    if not token:
+        raise RuntimeError("Device token missing from credential vault; run `cvsthra cloud link`.")
+    http = client or httpx.Client(timeout=15.0)
+    try:
+        resp = http.post(
+            f"{meta.cloud_url}/api/devices/self/rotate",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Idempotency-Key": str(uuid.uuid4()),
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        active_vault.set_secret(_vault_account(meta.installation_id), data["device_token"])
+        updated = CloudLinkMetadata(
+            cloud_url=meta.cloud_url,
+            cloud_device_id=data["device_id"],
+            installation_id=meta.installation_id,
+            token_prefix=data["token_prefix"],
+            scopes=list(data.get("scopes", [])),
+            expires_at=data["expires_at"],
+            linked_at=meta.linked_at,
+        )
+        save_cloud_link_metadata(data_dir, updated)
+        return updated
+    finally:
+        if client is None:
+            http.close()
+
+
+def unlink_cloud_device(
+    *,
+    data_dir: Path,
+    local_only: bool = False,
+    vault: CredentialVault | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Unlink Cloud registration while preserving local installation_id, SQLite, and provider keys.
+
+    Distinguishes server-confirmed revocation (`remote_revoked=True`) from offline local-only
+    unlinking (`remote_revoked=False`). Refuses to claim remote revocation succeeded if Cloud
+    is unreachable unless `local_only=True`.
+    """
+    installation_id = ensure_installation_id(data_dir)
+    meta = load_cloud_link_metadata(data_dir)
+    active_vault = vault or select_credential_vault(data_dir)
+    token = active_vault.get_secret(_vault_account(installation_id))
+    remote_revoked = False
+
+    if meta and token and not local_only:
+        http = client or httpx.Client(timeout=15.0)
+        try:
+            resp = http.post(
+                f"{meta.cloud_url}/api/devices/self/unlink",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if resp.status_code in (200, 401, 404):
+                remote_revoked = resp.status_code == 200
+            else:
+                resp.raise_for_status()
+        finally:
+            if client is None:
+                http.close()
+
+    active_vault.delete_secret(_vault_account(installation_id))
+    _metadata_path(data_dir).unlink(missing_ok=True)
+    return {
+        "installation_id": installation_id,
+        "unlinked": True,
+        "remote_revoked": remote_revoked,
+        "local_only": local_only,
+    }
+
+
+def get_cloud_status(
+    *,
+    data_dir: Path,
+    verify_remote: bool = False,
+    vault: CredentialVault | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Return local installation + Cloud link status without failing offline."""
+    installation_id = ensure_installation_id(data_dir)
+    meta = load_cloud_link_metadata(data_dir)
+    result: dict[str, Any] = {
+        "installation_id": installation_id,
+        "linked": meta is not None,
+        "cloud_url": meta.cloud_url if meta else None,
+        "cloud_device_id": meta.cloud_device_id if meta else None,
+        "token_prefix": meta.token_prefix if meta else None,
+        "scopes": meta.scopes if meta else [],
+        "expires_at": meta.expires_at if meta else None,
+        "remote_status": "not_checked",
+    }
+    if meta and verify_remote:
+        active_vault = vault or select_credential_vault(data_dir)
+        token = active_vault.get_secret(_vault_account(installation_id))
+        if not token:
+            result["remote_status"] = "missing_local_credential"
+            return result
+        http = client or httpx.Client(timeout=10.0)
+        try:
+            resp = http.get(
+                f"{meta.cloud_url}/api/devices/self",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if resp.status_code == 200:
+                result["remote_status"] = "active"
+            elif resp.status_code == 401:
+                result["remote_status"] = "revoked_or_expired"
+            else:
+                result["remote_status"] = f"http_{resp.status_code}"
+        except httpx.HTTPError:
+            result["remote_status"] = "unreachable_offline"
+        finally:
+            if client is None:
+                http.close()
+    return result

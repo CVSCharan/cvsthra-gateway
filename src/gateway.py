@@ -7,6 +7,7 @@ import hmac
 import io
 import json
 import logging
+import os
 import re
 import time
 import uuid
@@ -48,6 +49,7 @@ from src import (
 from src.compat import resolve_compat_header, set_dual_compat_header
 from src.config import (
     BASE_DIR,
+    DEFAULT_GATEWAY_API_KEY,
     ProfileConfig,
     Settings,
     ensure_gateway_api_key,
@@ -56,6 +58,7 @@ from src.config import (
     persist_env_updates,
     save_profile_update,
 )
+from src.installation import ensure_installation_id
 from src.loop_guard import LoopGuard
 from src.router import classify_auto_role
 
@@ -65,6 +68,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 load_env_into_environ()
 settings = Settings()
 settings.gateway_api_key = ensure_gateway_api_key(settings.data_dir, settings.gateway_api_key)
+installation_id = ensure_installation_id(settings.data_dir)
 profiles: dict[str, ProfileConfig] = load_profiles(settings.profiles_path)
 model_cooldown = harness_opt.ModelCooldownTracker()
 
@@ -219,12 +223,19 @@ if _UI_ASSETS_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=_UI_ASSETS_DIR), name="ui-assets")
 
 
+def _is_valid_gateway_key(token: str) -> bool:
+    configured = settings.gateway_api_key
+    if configured == DEFAULT_GATEWAY_API_KEY and os.getenv("CVSTHRA_ALLOW_DEV_DEFAULT_KEY") != "1":
+        return False
+    return bool(configured) and hmac.compare_digest(token, configured)
+
+
 def _verify_auth(authorization: str | None = Header(default=None)) -> None:
     """Validate local bearer token against GATEWAY_API_KEY."""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing Bearer token")
     token = authorization.removeprefix("Bearer ").strip()
-    if not hmac.compare_digest(token, settings.gateway_api_key):
+    if not _is_valid_gateway_key(token):
         raise HTTPException(status_code=401, detail="Invalid gateway API key")
 
 
@@ -240,7 +251,7 @@ def _verify_anthropic_or_bearer_auth(
         token = authorization.removeprefix("Bearer ").strip()
     if not token:
         raise HTTPException(status_code=401, detail="Missing x-api-key or Bearer token")
-    if not hmac.compare_digest(token, settings.gateway_api_key):
+    if not _is_valid_gateway_key(token):
         raise HTTPException(status_code=401, detail="Invalid gateway API key")
 
 
