@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cvsthra.dev/schemas/v1/provider-account.schema.json",
+  "title": "ProviderAccountMetadata",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "id",
+    "provider",
+    "auth_type",
+    "billing_class",
+    "status",
+    "credential_present",
+    "updated_at"
+  ],
+  "properties": {
+    "contract_version": { "type": "string", "const": "1.0.0" },
+    "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "provider": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "auth_type": { "type": "string", "enum": ["api_key", "oauth", "cli_session"] },
+    "billing_class": {
+      "type": "string",
+      "enum": ["local_inference", "free_inference", "promotional_credit", "free_trial", "byok"]
+    },
+    "status": { "type": "string", "enum": ["active", "disabled", "revoked"] },
+    "priority": { "type": "integer", "minimum": 0, "maximum": 10000 },
+    "credential_present": { "type": "boolean" },
+    "credential_hint": { "type": "string", "maxLength": 32 },
+    "health_status": {
+      "type": "string",
+      "enum": ["healthy", "degraded", "cooldown", "auth_error", "restricted"]
+    },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}

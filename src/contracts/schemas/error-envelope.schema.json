@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cvsthra.dev/schemas/v1/error-envelope.schema.json",
+  "title": "ErrorEnvelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "error", "code"],
+  "properties": {
+    "contract_version": { "type": "string", "const": "1.0.0" },
+    "error": { "type": "string", "minLength": 1 },
+    "code": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "request_id": { "type": ["string", "null"] },
+    "retryable": { "type": "boolean" }
+  }
+}

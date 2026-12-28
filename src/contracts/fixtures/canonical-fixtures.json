@@ -1,0 +1,276 @@
+{
+  "contract_version": "1.0.0",
+  "fixtures": [
+    {
+      "id": "provider-account-valid-minimal",
+      "schema": "provider-account.schema.json",
+      "valid": true,
+      "data": {
+        "contract_version": "1.0.0",
+        "id": "openrouter:default",
+        "provider": "openrouter",
+        "auth_type": "api_key",
+        "billing_class": "free_inference",
+        "status": "active",
+        "credential_present": true,
+        "updated_at": "2026-12-28T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "provider-account-valid-full",
+      "schema": "provider-account.schema.json",
+      "valid": true,
+      "data": {
+        "contract_version": "1.0.0",
+        "id": "groq:free-1",
+        "provider": "groq",
+        "auth_type": "api_key",
+        "billing_class": "promotional_credit",
+        "status": "active",
+        "priority": 100,
+        "credential_present": true,
+        "credential_hint": "gsk_••••9999",
+        "health_status": "healthy",
+        "updated_at": "2026-12-28T10:05:00Z"
+      }
+    },
+    {
+      "id": "provider-account-invalid-raw-api-key",
+      "schema": "provider-account.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "1.0.0",
+        "id": "openrouter:default",
+        "provider": "openrouter",
+        "auth_type": "api_key",
+        "billing_class": "free_inference",
+        "status": "active",
+        "credential_present": true,
+        "api_key": "never-sync-raw-key",
+        "updated_at": "2026-12-28T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "provider-account-invalid-version",
+      "schema": "provider-account.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "2.0.0",
+        "id": "openrouter:default",
+        "provider": "openrouter",
+        "auth_type": "api_key",
+        "billing_class": "free_inference",
+        "status": "active",
+        "credential_present": true,
+        "updated_at": "2026-12-28T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "provider-account-invalid-datetime",
+      "schema": "provider-account.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "1.0.0",
+        "id": "openrouter:default",
+        "provider": "openrouter",
+        "auth_type": "api_key",
+        "billing_class": "free_inference",
+        "status": "active",
+        "credential_present": true,
+        "updated_at": "not-an-iso-timestamp"
+      }
+    },
+    {
+      "id": "provider-account-invalid-priority-float",
+      "schema": "provider-account.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "1.0.0",
+        "id": "openrouter:default",
+        "provider": "openrouter",
+        "auth_type": "api_key",
+        "billing_class": "free_inference",
+        "status": "active",
+        "priority": 1.5,
+        "credential_present": true,
+        "updated_at": "2026-12-28T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "routing-profile-valid-nullables",
+      "schema": "routing-profile.schema.json",
+      "valid": true,
+      "data": {
+        "contract_version": "1.0.0",
+        "id": "free-first-default",
+        "policy_mode": "free_first",
+        "paid_fallback_permitted": false,
+        "strict_budget": true,
+        "allowed_providers": null,
+        "primary_model": null,
+        "fallback_models": ["openrouter/free", "groq/llama-3.3-70b"],
+        "revision": 1,
+        "updated_at": "2026-12-28T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "routing-profile-invalid-too-many-fallbacks",
+      "schema": "routing-profile.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "1.0.0",
+        "id": "free-first-default",
+        "policy_mode": "free_first",
+        "paid_fallback_permitted": false,
+        "strict_budget": true,
+        "fallback_models": ["m1", "m2", "m3", "m4"],
+        "revision": 1,
+        "updated_at": "2026-12-28T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "routing-profile-invalid-revision-zero",
+      "schema": "routing-profile.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "1.0.0",
+        "id": "free-first-default",
+        "policy_mode": "free_only",
+        "paid_fallback_permitted": false,
+        "strict_budget": true,
+        "revision": 0,
+        "updated_at": "2026-12-28T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "usage-snapshot-valid",
+      "schema": "usage-snapshot.schema.json",
+      "valid": true,
+      "data": {
+        "contract_version": "1.0.0",
+        "surface": "gateway",
+        "month": "2026-12",
+        "spent_usd": 1.25,
+        "reserved_active_usd": 0.05,
+        "unknown_cost_held_usd": 0.4,
+        "unknown_cost_count": 1,
+        "hard_cap_usd": 15.0,
+        "observed_at": "2026-12-28T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "usage-snapshot-invalid-month",
+      "schema": "usage-snapshot.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "1.0.0",
+        "surface": "cloud",
+        "month": "2026-1",
+        "spent_usd": 0,
+        "reserved_active_usd": 0,
+        "unknown_cost_held_usd": 0,
+        "unknown_cost_count": 0,
+        "hard_cap_usd": 10,
+        "observed_at": "2026-12-28T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "usage-snapshot-invalid-negative-spent",
+      "schema": "usage-snapshot.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "1.0.0",
+        "surface": "gateway",
+        "month": "2026-12",
+        "spent_usd": -0.01,
+        "reserved_active_usd": 0,
+        "unknown_cost_held_usd": 0,
+        "unknown_cost_count": 0,
+        "hard_cap_usd": 10,
+        "observed_at": "2026-12-28T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "sync-envelope-valid-nested-payload",
+      "schema": "sync-envelope.schema.json",
+      "valid": true,
+      "data": {
+        "contract_version": "1.0.0",
+        "resource_type": "routing_profile",
+        "resource_id": "free-first-default",
+        "revision": 2,
+        "updated_at": "2026-12-28T10:00:00.000Z",
+        "deleted_at": null,
+        "origin": "gateway",
+        "idempotency_key": "sync-op-12345678",
+        "payload": {
+          "policy_mode": "free_first",
+          "rules": [
+            { "provider": "openrouter", "priority": 10 }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sync-envelope-invalid-nested-api-key",
+      "schema": "sync-envelope.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "1.0.0",
+        "resource_type": "routing_profile",
+        "resource_id": "free-first-default",
+        "revision": 2,
+        "updated_at": "2026-12-28T10:00:00.000Z",
+        "deleted_at": null,
+        "origin": "gateway",
+        "idempotency_key": "sync-op-12345678",
+        "payload": {
+          "nested": {
+            "api_key": "sk-or-v1-never-allow"
+          }
+        }
+      }
+    },
+    {
+      "id": "sync-envelope-invalid-array-raw-secret",
+      "schema": "sync-envelope.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "1.0.0",
+        "resource_type": "project",
+        "resource_id": "proj-1",
+        "revision": 1,
+        "updated_at": "2026-12-28T10:00:00.000Z",
+        "origin": "cloud",
+        "idempotency_key": "sync-op-87654321",
+        "payload": {
+          "items": [
+            { "raw_secret": "should-be-blocked" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "error-envelope-valid-full",
+      "schema": "error-envelope.schema.json",
+      "valid": true,
+      "data": {
+        "contract_version": "1.0.0",
+        "error": "Budget reservation exceeded",
+        "code": "BUDGET_EXCEEDED",
+        "request_id": null,
+        "retryable": false
+      }
+    },
+    {
+      "id": "error-envelope-invalid-empty-error",
+      "schema": "error-envelope.schema.json",
+      "valid": false,
+      "data": {
+        "contract_version": "1.0.0",
+        "error": "",
+        "code": "BAD_REQUEST"
+      }
+    }
+  ]
+}

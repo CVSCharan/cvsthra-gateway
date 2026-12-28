@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cvsthra.dev/schemas/v1/sync-envelope.schema.json",
+  "title": "SyncEnvelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "resource_type",
+    "resource_id",
+    "revision",
+    "updated_at",
+    "origin",
+    "idempotency_key",
+    "payload"
+  ],
+  "properties": {
+    "contract_version": { "type": "string", "const": "1.0.0" },
+    "resource_type": {
+      "type": "string",
+      "enum": ["routing_profile", "project", "agents_md", "usage_snapshot", "device_registration"]
+    },
+    "resource_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "revision": { "type": "integer", "minimum": 1 },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "deleted_at": { "type": ["string", "null"], "format": "date-time" },
+    "origin": { "type": "string", "enum": ["gateway", "cloud", "desktop"] },
+    "idempotency_key": { "type": "string", "minLength": 8, "maxLength": 128 },
+    "payload": {
+      "allOf": [
+        { "type": "object" },
+        { "$ref": "#/$defs/noSecrets" }
+      ]
+    }
+  },
+  "$defs": {
+    "noSecrets": {
+      "anyOf": [
+        { "type": ["string", "number", "integer", "boolean", "null"] },
+        {
+          "type": "array",
+          "items": { "$ref": "#/$defs/noSecrets" }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "api_key",
+                "raw_secret",
+                "refresh_token",
+                "password",
+                "authorization",
+                "x-api-key",
+                "openrouter_api_key",
+                "gateway_api_key"
+              ]
+            }
+          },
+          "additionalProperties": { "$ref": "#/$defs/noSecrets" }
+        }
+      ]
+    }
+  }
+}
