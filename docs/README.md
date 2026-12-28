@@ -1,6 +1,6 @@
-# ORP Gateway — Documentation Index
+# CVSTHRA Gateway — Documentation Index
 
-> **Purpose:** Central context-retrieval index for **ORP Gateway** — a personal, cross-platform OpenRouter smart-routing gateway (`127.0.0.1:4000`) with an embedded local Web UI (`/`) and VS Code agent integration (`/v1`).
+> **Purpose:** Central context-retrieval index for **CVSTHRA Gateway** — a local-first, cross-platform AI smart-routing gateway (`127.0.0.1:4000`) with an embedded local Web UI (`/`) and IDE/agent integration (`/v1`).
 
 ---
 
@@ -40,5 +40,5 @@
 
 - **Implemented (`v0.7.2` on `main`, OTel Phase 1 & Phase 13 Hardening complete):** Full local cockpit (`Overview`, `Chat`, `Usage & Budget`, `Models`, `Smart Routes`, `IDE Setup`, `Doctor & Logs`), Anthropic `/v1/messages` & OpenAI `/v1/responses` adapters, known-pattern outbound secret redaction (`src/secret_guard.py`), Master Brain Top-5 + UCB1 outcome feedback, `stdio` MCP server (`orp-gateway mcp` including `orp_recommend_model`), `orp-gateway setup`, `orp-gateway connect <ide>`, Hermes Agent runner, isolated `.worktrees/`, `.env` dynamic provider key auto-load, `--debug` CLI diagnostics, and API-only GenAI OTel spans (`src/otel.py`; optional `orp-gateway[otel]` extra, off by default — embedder SDK required for export).
 - **Verification Status:** `main` @ `1d304ee` (PR #35 Contracts/Security + PR #41 Provider Intelligence merged); Draft PR #42 (`feat/phase-1a-pr3-meta-router` @ `ac592e4`) implements Meta Router, `free_only` enforcement, SSRF destination validation, conservative ambiguous-execution holds, and SQLite WAL init hardening: **205 hermetic Python tests** (`pytest`) + **12 Vitest frontend tests** passing, `ruff` clean, `oxlint` **0 warnings / 0 errors**, `vite build` (`src/ui/dist/`), ECC supply-chain IOC scan (279 files), and `gitleaks` (`0` leaks in `origin/main..HEAD`). Remote CI on `ac592e4` is pending; PR #42 remains in **HOLD** awaiting CI + release authorization.
-- **Architectural Boundary & Ecosystem Roadmap:** `orp-gateway` remains local-first (SQLite + IDE/Hermes harness); multi-tenant BYOK, Neon Postgres RLS, and cloud job orchestration live in the companion repo [`orp-cloud`](https://github.com/CVSCharan/orp-cloud). See `orp-cloud/docs/ecosystem-architecture.md` and `docs/progress.md` (Phase 15) for the `v0.8.0` desktop-sync & multi-account failover roadmap.
+- **Architectural Boundary & Ecosystem Roadmap:** `cvsthra-gateway` remains local-first (SQLite + IDE/Hermes harness); multi-tenant BYOK, Neon Postgres RLS, and cloud job orchestration live in the companion repo [`cvsthra-cloud`](https://github.com/CVSCharan/cvsthra-cloud). See `cvsthra-cloud/docs/architecture/ecosystem-architecture.md` and `docs/progress.md` (Phase 15) for the Phase 1B cross-surface integration roadmap.
 - **Open Validation:** 1-week real-world spend test in `docs/progress.md`.
