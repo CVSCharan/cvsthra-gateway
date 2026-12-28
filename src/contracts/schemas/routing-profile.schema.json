@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cvsthra.dev/schemas/v1/routing-profile.schema.json",
+  "title": "RoutingProfile",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "id",
+    "policy_mode",
+    "paid_fallback_permitted",
+    "strict_budget",
+    "revision",
+    "updated_at"
+  ],
+  "properties": {
+    "contract_version": { "type": "string", "const": "1.0.0" },
+    "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "policy_mode": { "type": "string", "enum": ["free_only", "free_first", "explicit_paid"] },
+    "paid_fallback_permitted": { "type": "boolean" },
+    "strict_budget": { "type": "boolean" },
+    "allowed_providers": {
+      "type": ["array", "null"],
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "primary_model": { "type": ["string", "null"] },
+    "fallback_models": {
+      "type": "array",
+      "maxItems": 3,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "revision": { "type": "integer", "minimum": 1 },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}

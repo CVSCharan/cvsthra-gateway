@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cvsthra.dev/schemas/v1/usage-snapshot.schema.json",
+  "title": "UsageAndUnknownCostSnapshot",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "surface",
+    "month",
+    "spent_usd",
+    "reserved_active_usd",
+    "unknown_cost_held_usd",
+    "unknown_cost_count",
+    "hard_cap_usd",
+    "observed_at"
+  ],
+  "properties": {
+    "contract_version": { "type": "string", "const": "1.0.0" },
+    "surface": { "type": "string", "enum": ["gateway", "cloud"] },
+    "month": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$" },
+    "spent_usd": { "type": "number", "minimum": 0 },
+    "reserved_active_usd": { "type": "number", "minimum": 0 },
+    "unknown_cost_held_usd": { "type": "number", "minimum": 0 },
+    "unknown_cost_count": { "type": "integer", "minimum": 0 },
+    "hard_cap_usd": { "type": "number", "minimum": 0 },
+    "observed_at": { "type": "string", "format": "date-time" }
+  }
+}

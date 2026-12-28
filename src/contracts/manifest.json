@@ -1,0 +1,43 @@
+{
+  "contract_version": "1.0.0",
+  "schema_dialect": "https://json-schema.org/draft/2020-12/schema",
+  "source_repo": "CVSCharan/cvsthra-cloud",
+  "compatibility_policy": {
+    "additive_optional_fields": "minor",
+    "breaking_changes": "major",
+    "unknown_fields": "rejected"
+  },
+  "schemas": {
+    "error-envelope.schema.json": {
+      "sha256": "debf4379c0073f8c143def37c3491c173c8e1451f229af9e78b1a1a8d183537f",
+      "id": "https://cvsthra.dev/schemas/v1/error-envelope.schema.json",
+      "title": "ErrorEnvelope"
+    },
+    "provider-account.schema.json": {
+      "sha256": "941cd38be9079a777ee02d58d38506323b2b0a356582ace855c617d4b8c60c52",
+      "id": "https://cvsthra.dev/schemas/v1/provider-account.schema.json",
+      "title": "ProviderAccountMetadata"
+    },
+    "routing-profile.schema.json": {
+      "sha256": "941509f036db68fe9c3449af8cc10861dab41fd0ee349b90f56c4a48adc8ab90",
+      "id": "https://cvsthra.dev/schemas/v1/routing-profile.schema.json",
+      "title": "RoutingProfile"
+    },
+    "sync-envelope.schema.json": {
+      "sha256": "9c25c0c78698b4fc66ec8278b0bb41dc7cc38244135aaea988f0eae3d9c40bb3",
+      "id": "https://cvsthra.dev/schemas/v1/sync-envelope.schema.json",
+      "title": "SyncEnvelope"
+    },
+    "usage-snapshot.schema.json": {
+      "sha256": "11d2ef88c74b7f844a095145cb7f737983d0daed613bbfa8058a4ef08e17605f",
+      "id": "https://cvsthra.dev/schemas/v1/usage-snapshot.schema.json",
+      "title": "UsageAndUnknownCostSnapshot"
+    }
+  },
+  "fixtures": {
+    "canonical-fixtures.json": {
+      "sha256": "535b4c9d33a6cd795d748d8a2af42bcb1e3e0b3782573cd743de355bdc8cb66f",
+      "count": 17
+    }
+  }
+}
