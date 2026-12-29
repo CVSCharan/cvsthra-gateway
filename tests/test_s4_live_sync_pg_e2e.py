@@ -380,6 +380,75 @@ console.log(JSON.stringify({{ ready: true, tokenA, tokenB }}));
                 operation="PUT",
                 raw_domain_input={"id": "p-c2", "name": "Two"},
             )
+
+        # 9. Gateway crash & restart recovery + live delivery to PG
+        crash_box = DurableSyncOutbox(
+            gw_dir / "crash_recover.db", lease_ttl_s=10.0, worker_id="w-c1"
+        )
+        crash_item = crash_box.enqueue(
+            resource_type="project",
+            resource_id="p-crash",
+            operation="PUT",
+            raw_domain_input={"id": "p-crash", "name": "CrashRecover"},
+            cloud_device_id=meta_a.cloud_device_id,
+            installation_id=meta_a.installation_id,
+            now=3000.0,
+        )
+        stranded = crash_box._claim_next_due(now=3001.0)
+        assert stranded is not None and stranded.status == "inflight"
+
+        # Re-open DB as new restarted Gateway process after lease expiry & re-pair User A
+        unlink_cloud_device(data_dir=gw_dir, vault=vault, local_only=True)
+        started_a2 = start_pairing(cloud_url=base_url, data_dir=gw_dir, device_name="S4MacA2")
+        app_a2 = httpx.post(
+            f"{base_url}/api/devices/pairing/approve",
+            headers={"Authorization": f"Bearer {token_a}"},
+            json={"pairing_token": started_a2["pairing_token"]},
+            timeout=5.0,
+        )
+        meta_a2 = complete_pairing(
+            cloud_url=base_url,
+            data_dir=gw_dir,
+            pairing_code=app_a2.json()["pairing_code"],
+            code_verifier=started_a2["code_verifier"],
+            device_name="S4MacA2",
+            vault=vault,
+        )
+        restarted_box = DurableSyncOutbox(
+            gw_dir / "crash_recover.db",
+            replay_safety_horizon_s=100.0,
+            max_retry_age_s=10000.0,
+        )
+        assert restarted_box.recover_inflight(now=3020.0) == 1
+        # Enqueue fresh item for A2 & test lost response + expiry reconciliation
+        lost_item = restarted_box.enqueue(
+            resource_type="project",
+            resource_id="p-lost-pg",
+            operation="PUT",
+            raw_domain_input={"id": "p-lost-pg", "name": "LostRespPG"},
+            idempotency_key="idem-s4-lost-pg-1",
+            cloud_device_id=meta_a2.cloud_device_id,
+            installation_id=meta_a2.installation_id,
+            now=3020.0,
+        )
+        # Flush to Cloud PG (delivers recovered crash_item + lost_item), then simulate lost response
+        assert restarted_box.flush_once(data_dir=gw_dir, vault=vault, now=3021.0)["delivered"] == 2
+        with restarted_box._connect() as conn:
+            conn.execute(
+                "UPDATE sync_outbox SET status = 'pending', attempt_count = 1, "
+                "next_attempt_at = 3022.0 WHERE id = ?",
+                (lost_item.id,),
+            )
+            conn.execute(
+                "DELETE FROM sync_resource_state "
+                "WHERE resource_type = 'project' AND resource_id = 'p-lost-pg'"
+            )
+            conn.commit()
+        # Advance past 100s horizon -> GET reconciliation detects idem-s4-lost-pg-1 committed on PG
+        rec_res = restarted_box.flush_once(data_dir=gw_dir, vault=vault, now=3200.0)
+        assert rec_res["delivered"] == 1
+        assert restarted_box.get_resource_revision("project", "p-lost-pg") == 1
+        assert crash_item.id != lost_item.id
     finally:
         proc.terminate()
         try:

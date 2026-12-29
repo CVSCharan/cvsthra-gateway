@@ -581,6 +581,8 @@ class DurableSyncOutbox:
                 item = self._claim_next_due(now=effective_now)
                 if item is None:
                     break
+                # Clamp against persisted timestamps so clock rollbacks cannot extend replay age
+                item_now = max(effective_now, item.updated_at, item.created_at)
 
                 # R03: Reject cross-account / cross-device queued mutations fail-closed
                 if (
@@ -597,12 +599,12 @@ class DurableSyncOutbox:
                     counts["failed"] += 1
                     continue
 
-                if (effective_now - item.created_at) >= self.max_retry_age_s:
+                if (item_now - item.created_at) >= self.max_retry_age_s:
                     self._mark_retry_or_terminal(
                         item,
                         status="terminal_failed",
                         error="max_retry_age_exceeded",
-                        now=effective_now,
+                        now=item_now,
                     )
                     counts["failed"] += 1
                     continue
@@ -613,7 +615,7 @@ class DurableSyncOutbox:
                 # R01: Beyond replay safety horizon, reconcile Cloud state via GET before replaying
                 if (
                     item.attempt_count >= 1
-                    and (effective_now - item.created_at) >= self.replay_safety_horizon_s
+                    and (item_now - item.created_at) >= self.replay_safety_horizon_s
                 ):
                     try:
                         rec_resp = http.get(url, headers={"Authorization": f"Bearer {token}"})
