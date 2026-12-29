@@ -56,9 +56,11 @@ def test_credential_vault_refuses_silent_downgrade(
     with pytest.raises(
         CredentialVaultUnavailableError, match="Refusing silent plaintext downgrade"
     ):
-        select_credential_vault(tmp_path, platform="win32")
+        select_credential_vault(tmp_path, platform="unsupported-os")
 
-    vault = select_credential_vault(tmp_path, allow_insecure_fallback=True, platform="win32")
+    vault = select_credential_vault(
+        tmp_path, allow_insecure_fallback=True, platform="unsupported-os"
+    )
     assert isinstance(vault, RestrictedFileVault)
     vault.set_secret("acct-1", "secret-123")
     assert vault.get_secret("acct-1") == "secret-123"
