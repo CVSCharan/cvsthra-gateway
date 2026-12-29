@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -153,6 +154,38 @@ def test_vault_write_failure_during_rotation_does_not_corrupt_metadata(tmp_path:
     meta = load_cloud_link_metadata(tmp_path)
     assert meta is not None
     assert meta.token_prefix == "cvsthra_dev_old"
+    assert meta.reauthorization_required is True
+    status = get_cloud_status(data_dir=tmp_path, verify_remote=False, vault=vault)
+    assert status["reauthorization_required"] is True
+    assert status["remote_status"] == "reauthorization_required"
+
+
+def test_rotation_does_not_retry_on_502_or_504_and_marks_reauth_required(tmp_path: Path) -> None:
+    vault = RestrictedFileVault(tmp_path)
+    install_id = ensure_installation_id(tmp_path)
+    vault.set_secret(f"cloud-device-token:{install_id}", "cvsthra_dev_old")
+    (tmp_path / "cloud_link.json").write_text(
+        '{"cloud_url":"https://cloud.example","cloud_device_id":"d1",'
+        f'"installation_id":"{install_id}","token_prefix":"cvsthra_dev_old",'
+        '"scopes":["device:sync:read"],"expires_at":"2027-01-01T00:00:00Z",'
+        '"linked_at":"2026-12-28T00:00:00Z"}',
+        encoding="utf-8",
+    )
+
+    attempts = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        return httpx.Response(502, json={"error": "bad gateway"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(DeviceReauthorizationRequiredError):
+        rotate_device_credential(data_dir=tmp_path, vault=vault, client=client)
+
+    assert attempts["count"] == 1
+    meta = load_cloud_link_metadata(tmp_path)
+    assert meta is not None
+    assert meta.reauthorization_required is True
 
 
 def test_interrupted_rotation_raises_reauthorization_required(tmp_path: Path) -> None:
@@ -175,7 +208,9 @@ def test_interrupted_rotation_raises_reauthorization_required(tmp_path: Path) ->
         rotate_device_credential(data_dir=tmp_path, vault=vault, client=client)
 
 
-_CLOUD_REPO = Path(__file__).resolve().parents[2] / "cvsthra-cloud"
+_CLOUD_REPO = Path(
+    os.getenv("CVSTHRA_CLOUD_DIR") or (Path(__file__).resolve().parents[2] / "cvsthra-cloud")
+)
 _HAS_CLOUD_SIBLING = (_CLOUD_REPO / "src" / "api" / "app.ts").exists() and shutil.which("bun")
 _HAS_PG_BINS = all(
     Path(f"/opt/homebrew/bin/{b}").exists() or shutil.which(b) for b in ("initdb", "pg_ctl", "psql")
