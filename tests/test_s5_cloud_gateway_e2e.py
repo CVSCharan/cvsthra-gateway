@@ -217,12 +217,16 @@ _HAS_PG_BINS = all(
 )
 
 
-@pytest.mark.skipif(
-    not (_HAS_CLOUD_SIBLING and _HAS_PG_BINS),
-    reason="Requires sibling cvsthra-cloud, bun, and local PostgreSQL binaries",
-)
+_REQUIRE_PG_E2E = os.getenv("CVSTHRA_REQUIRE_PG_E2E") == "1"
+
+
 def test_live_gateway_to_cloud_postgres_e2e(tmp_path: Path) -> None:
     """Full-stack E2E: Gateway Python -> HTTP -> Cloud Hono -> PostgresDeviceStore -> PG 17 RLS."""
+    if not (_HAS_CLOUD_SIBLING and _HAS_PG_BINS):
+        msg = "Requires sibling cvsthra-cloud (or CVSTHRA_CLOUD_DIR), bun, and PostgreSQL binaries"
+        if _REQUIRE_PG_E2E:
+            pytest.fail(f"CVSTHRA_REQUIRE_PG_E2E=1 set but prerequisites missing: {msg}")
+        pytest.skip(msg)
     pg_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="cvsthra-pg-")
     pg_dir = Path(pg_tmp.name) / "pgdata"
     sock_dir = Path(pg_tmp.name)
