@@ -309,6 +309,10 @@ def rotate_device_credential(
             "Device token missing from credential vault; run `cvsthra cloud link`."
         )
     idem = idempotency_key or str(uuid.uuid4())
+    # Write-ahead intent marker: if the process is killed (SIGKILL/power loss) after
+    # Cloud commits rotation but before local vault + metadata persistence finish,
+    # restart immediately surfaces reauthorization_required=True.
+    _mark_reauthorization_required(data_dir, meta)
     http = client or httpx.Client(timeout=15.0)
     try:
         try:
