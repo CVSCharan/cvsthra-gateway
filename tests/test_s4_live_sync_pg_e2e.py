@@ -21,7 +21,11 @@ from src.cloud_link import (
     unlink_cloud_device,
 )
 from src.credential_vault import RestrictedFileVault
-from src.sync_outbox import DurableSyncOutbox
+from src.sync_outbox import (
+    DurableSyncOutbox,
+    OutboxCapacityError,
+    SyncPrivacyViolationError,
+)
 
 _CLOUD_REPO = Path(
     os.getenv("CVSTHRA_CLOUD_DIR") or (Path(__file__).resolve().parents[2] / "cvsthra-cloud")
@@ -331,6 +335,51 @@ console.log(JSON.stringify({{ ready: true, tokenA, tokenB }}));
         assert res_rev["reauth"] == 1
         loaded_meta = load_cloud_link_metadata(gw_dir)
         assert loaded_meta is not None and loaded_meta.reauthorization_required is True
+
+        # 7. Worker lease fencing with reused worker_id (stale lease_token cannot overwrite)
+        fence_box_1 = DurableSyncOutbox(gw_dir / "fence.db", lease_ttl_s=10.0, worker_id="w-same")
+        fence_item = fence_box_1.enqueue(
+            resource_type="project",
+            resource_id="p-fence",
+            operation="PUT",
+            raw_domain_input={"id": "p-fence", "name": "Fence"},
+            now=2000.0,
+        )
+        claim1 = fence_box_1._claim_next_due(now=2001.0)
+        assert claim1 is not None and claim1.lease_token is not None
+
+        # Simulate worker restart with identical worker_id="w-same" after lease expiry
+        fence_box_2 = DurableSyncOutbox(gw_dir / "fence.db", lease_ttl_s=10.0, worker_id="w-same")
+        claim2 = fence_box_2._claim_next_due(now=2020.0)
+        assert claim2 is not None and claim2.lease_token != claim1.lease_token
+
+        # Stale worker attempt using claim1's lease_token must be ignored
+        fence_box_1._mark_delivered(claim1, revision=1, deleted_at=None, now=2021.0)
+        still_inflight = fence_box_2.list_items(status="inflight")
+        assert len(still_inflight) == 1 and still_inflight[0].id == fence_item.id
+
+        # 8. Forbidden payload & queue exhaustion fail-closed
+        with pytest.raises(SyncPrivacyViolationError):
+            fence_box_2.enqueue(
+                resource_type="project",
+                resource_id="p-sec",
+                operation="PUT",
+                raw_domain_input={"id": "p-sec", "name": "Bad", "api_key": "sk-test"},
+            )
+        cap_box = DurableSyncOutbox(gw_dir / "cap.db", max_pending_items=1)
+        cap_box.enqueue(
+            resource_type="project",
+            resource_id="p-c1",
+            operation="PUT",
+            raw_domain_input={"id": "p-c1", "name": "One"},
+        )
+        with pytest.raises(OutboxCapacityError):
+            cap_box.enqueue(
+                resource_type="project",
+                resource_id="p-c2",
+                operation="PUT",
+                raw_domain_input={"id": "p-c2", "name": "Two"},
+            )
     finally:
         proc.terminate()
         try:

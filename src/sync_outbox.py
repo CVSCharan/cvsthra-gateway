@@ -96,6 +96,7 @@ class OutboxItem:
     cloud_device_id: str | None
     installation_id: str | None
     worker_owner: str | None
+    lease_token: str | None
     lease_expires_at: float | None
     created_at: float
     updated_at: float
@@ -199,6 +200,7 @@ CREATE TABLE IF NOT EXISTS sync_outbox (
     cloud_device_id TEXT,
     installation_id TEXT,
     worker_owner TEXT,
+    lease_token TEXT,
     lease_expires_at REAL,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
@@ -268,6 +270,7 @@ class DurableSyncOutbox:
                 ("cloud_device_id", "TEXT"),
                 ("installation_id", "TEXT"),
                 ("worker_owner", "TEXT"),
+                ("lease_token", "TEXT"),
                 ("lease_expires_at", "REAL"),
             ):
                 if col_name not in cols:
@@ -280,7 +283,7 @@ class DurableSyncOutbox:
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 "UPDATE sync_outbox SET status = 'pending', worker_owner = NULL, "
-                "lease_expires_at = NULL, updated_at = ? "
+                "lease_token = NULL, lease_expires_at = NULL, updated_at = ? "
                 "WHERE status = 'inflight' AND (lease_expires_at IS NULL OR lease_expires_at <= ?)",
                 (effective_now, effective_now),
             )
@@ -421,11 +424,12 @@ class DurableSyncOutbox:
                         continue
                 if float(r["next_attempt_at"]) <= now:
                     lease_until = now + self.lease_ttl_s
+                    lease_tok = uuid.uuid4().hex
                     cur = conn.execute(
                         "UPDATE sync_outbox SET status = 'inflight', worker_owner = ?, "
-                        "lease_expires_at = ?, updated_at = ? "
+                        "lease_token = ?, lease_expires_at = ?, updated_at = ? "
                         "WHERE id = ? AND status IN ('pending', 'inflight')",
-                        (self.worker_id, lease_until, now, r["id"]),
+                        (self.worker_id, lease_tok, lease_until, now, r["id"]),
                     )
                     if cur.rowcount == 0:
                         conn.rollback()
@@ -444,8 +448,8 @@ class DurableSyncOutbox:
         with self._lock, self._connect() as conn:
             conn.execute(
                 "UPDATE sync_outbox SET idempotency_key = ?, updated_at = ? "
-                "WHERE id = ? AND worker_owner = ?",
-                (new_key, now, item.id, self.worker_id),
+                "WHERE id = ? AND worker_owner = ? AND lease_token = ?",
+                (new_key, now, item.id, self.worker_id, item.lease_token),
             )
             row = conn.execute("SELECT * FROM sync_outbox WHERE id = ?", (item.id,)).fetchone()
             conn.commit()
@@ -457,9 +461,9 @@ class DurableSyncOutbox:
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 "UPDATE sync_outbox SET status = 'delivered', last_error = NULL, "
-                "worker_owner = NULL, lease_expires_at = NULL, updated_at = ? "
-                "WHERE id = ? AND worker_owner = ?",
-                (now, item.id, self.worker_id),
+                "worker_owner = NULL, lease_token = NULL, lease_expires_at = NULL, updated_at = ? "
+                "WHERE id = ? AND worker_owner = ? AND lease_token = ?",
+                (now, item.id, self.worker_id, item.lease_token),
             )
             if cur.rowcount == 0:
                 conn.rollback()
@@ -515,11 +519,20 @@ class DurableSyncOutbox:
                 """
                 UPDATE sync_outbox
                 SET status = ?, attempt_count = ?, next_attempt_at = ?,
-                    last_error = ?, worker_owner = NULL, lease_expires_at = NULL,
-                    updated_at = ?
-                WHERE id = ? AND worker_owner = ?
+                    last_error = ?, worker_owner = NULL, lease_token = NULL,
+                    lease_expires_at = NULL, updated_at = ?
+                WHERE id = ? AND worker_owner = ? AND lease_token = ?
                 """,
-                (final_status, attempts, next_at, error[:500], now, item.id, self.worker_id),
+                (
+                    final_status,
+                    attempts,
+                    next_at,
+                    error[:500],
+                    now,
+                    item.id,
+                    self.worker_id,
+                    item.lease_token,
+                ),
             )
             conn.commit()
 
@@ -746,6 +759,7 @@ class DurableSyncOutbox:
             cloud_device_id=row["cloud_device_id"],
             installation_id=row["installation_id"],
             worker_owner=row["worker_owner"],
+            lease_token=row["lease_token"],
             lease_expires_at=(
                 float(row["lease_expires_at"]) if row["lease_expires_at"] is not None else None
             ),
