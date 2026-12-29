@@ -34,6 +34,11 @@ OutboxStatus = Literal[
     "terminal_failed",
 ]
 
+# Cloud S2 retains idempotency keys for 24h; Gateway enforces a 23h replay safety horizon
+# before switching ambiguous retries to GET state reconciliation.
+DEFAULT_REPLAY_SAFETY_HORIZON_S = 23 * 3600.0
+DEFAULT_MAX_RETRY_AGE_S = 7 * 86400.0
+
 _ROUTING_PROFILE_KEYS = frozenset(
     {
         "id",
@@ -88,6 +93,10 @@ class OutboxItem:
     attempt_count: int
     next_attempt_at: float
     last_error: str | None
+    cloud_device_id: str | None
+    installation_id: str | None
+    worker_owner: str | None
+    lease_expires_at: float | None
     created_at: float
     updated_at: float
 
@@ -187,6 +196,10 @@ CREATE TABLE IF NOT EXISTS sync_outbox (
     attempt_count INTEGER NOT NULL DEFAULT 0,
     next_attempt_at REAL NOT NULL DEFAULT 0.0,
     last_error TEXT,
+    cloud_device_id TEXT,
+    installation_id TEXT,
+    worker_owner TEXT,
+    lease_expires_at REAL,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -219,6 +232,10 @@ class DurableSyncOutbox:
         max_attempts: int = 5,
         base_backoff_s: float = 0.5,
         max_backoff_s: float = 30.0,
+        replay_safety_horizon_s: float = DEFAULT_REPLAY_SAFETY_HORIZON_S,
+        max_retry_age_s: float = DEFAULT_MAX_RETRY_AGE_S,
+        lease_ttl_s: float = 60.0,
+        worker_id: str | None = None,
     ) -> None:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -226,6 +243,10 @@ class DurableSyncOutbox:
         self.max_attempts = max_attempts
         self.base_backoff_s = base_backoff_s
         self.max_backoff_s = max_backoff_s
+        self.replay_safety_horizon_s = replay_safety_horizon_s
+        self.max_retry_age_s = max_retry_age_s
+        self.lease_ttl_s = lease_ttl_s
+        self.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:12]}"
         self._lock = threading.Lock()
         self._envelope_validator = build_validator("sync-envelope.schema.json", verify=True)
         self._init_db()
@@ -240,15 +261,28 @@ class DurableSyncOutbox:
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
             conn.executescript(_OUTBOX_SCHEMA_SQL)
+            cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(sync_outbox)").fetchall()
+            }
+            for col_name, col_def in (
+                ("cloud_device_id", "TEXT"),
+                ("installation_id", "TEXT"),
+                ("worker_owner", "TEXT"),
+                ("lease_expires_at", "REAL"),
+            ):
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE sync_outbox ADD COLUMN {col_name} {col_def}")
+            conn.commit()
 
-    def recover_inflight(self) -> int:
-        """Reset any stranded inflight items back to pending after a process crash/restart."""
-        now = time.time()
+    def recover_inflight(self, *, now: float | None = None) -> int:
+        """Reset stranded inflight items (or expired worker leases) back to pending."""
+        effective_now = now if now is not None else time.time()
         with self._lock, self._connect() as conn:
             cur = conn.execute(
-                "UPDATE sync_outbox SET status = 'pending', updated_at = ? "
-                "WHERE status = 'inflight'",
-                (now,),
+                "UPDATE sync_outbox SET status = 'pending', worker_owner = NULL, "
+                "lease_expires_at = NULL, updated_at = ? "
+                "WHERE status = 'inflight' AND (lease_expires_at IS NULL OR lease_expires_at <= ?)",
+                (effective_now, effective_now),
             )
             conn.commit()
             return cur.rowcount
@@ -270,6 +304,9 @@ class DurableSyncOutbox:
         operation: OutboxOperation,
         raw_domain_input: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
+        cloud_device_id: str | None = None,
+        installation_id: str | None = None,
+        now: float | None = None,
     ) -> OutboxItem:
         """Validate allowlisted payload, enforce capacity, and persist durable outbox entry."""
         if operation == "PUT":
@@ -296,7 +333,7 @@ class DurableSyncOutbox:
             self._envelope_validator.validate(envelope)
 
         envelope_json = json.dumps({"origin": "gateway", "payload": payload}, separators=(",", ":"))
-        now = time.time()
+        effective_now = now if now is not None else time.time()
 
         with self._lock, self._connect() as conn:
             pending_count = conn.execute(
@@ -312,11 +349,23 @@ class DurableSyncOutbox:
                 INSERT INTO sync_outbox (
                     resource_type, resource_id, operation, idempotency_key,
                     envelope_json, status, attempt_count, next_attempt_at,
-                    last_error, created_at, updated_at
+                    last_error, cloud_device_id, installation_id,
+                    worker_owner, lease_expires_at, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?)
+                VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?, NULL, NULL, ?, ?)
                 """,
-                (resource_type, resource_id, operation, idem_key, envelope_json, now, now, now),
+                (
+                    resource_type,
+                    resource_id,
+                    operation,
+                    idem_key,
+                    envelope_json,
+                    effective_now,
+                    cloud_device_id,
+                    installation_id,
+                    effective_now,
+                    effective_now,
+                ),
             )
             row = conn.execute(
                 "SELECT * FROM sync_outbox WHERE id = ?", (cur.lastrowid,)
@@ -350,8 +399,9 @@ class DurableSyncOutbox:
             return cur.rowcount
 
     def _claim_next_due(self, *, now: float) -> OutboxItem | None:
-        """Claim oldest due pending item that is head-of-line for its resource."""
+        """Atomically claim oldest due item (head-of-line per resource) with worker lease."""
         with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
                 """
                 SELECT * FROM sync_outbox
@@ -365,29 +415,55 @@ class DurableSyncOutbox:
                 if res_key in blocked_resources:
                     continue
                 if r["status"] == "inflight":
-                    blocked_resources.add(res_key)
-                    continue
+                    lease_exp = r["lease_expires_at"]
+                    if lease_exp is not None and float(lease_exp) > now:
+                        blocked_resources.add(res_key)
+                        continue
                 if float(r["next_attempt_at"]) <= now:
-                    conn.execute(
-                        "UPDATE sync_outbox SET status = 'inflight', updated_at = ? WHERE id = ?",
-                        (now, r["id"]),
+                    lease_until = now + self.lease_ttl_s
+                    cur = conn.execute(
+                        "UPDATE sync_outbox SET status = 'inflight', worker_owner = ?, "
+                        "lease_expires_at = ?, updated_at = ? "
+                        "WHERE id = ? AND status IN ('pending', 'inflight')",
+                        (self.worker_id, lease_until, now, r["id"]),
                     )
+                    if cur.rowcount == 0:
+                        conn.rollback()
+                        return None
                     updated = conn.execute(
                         "SELECT * FROM sync_outbox WHERE id = ?", (r["id"],)
                     ).fetchone()
                     conn.commit()
                     return self._row_to_item(updated)
                 blocked_resources.add(res_key)
+            conn.commit()
             return None
 
-    def _mark_delivered(self, item: OutboxItem, *, revision: int, deleted_at: str | None) -> None:
-        now = time.time()
+    def _rotate_item_idempotency_key(self, item: OutboxItem, *, now: float) -> OutboxItem:
+        new_key = f"gw-{uuid.uuid4().hex}"
         with self._lock, self._connect() as conn:
             conn.execute(
-                "UPDATE sync_outbox SET status = 'delivered', last_error = NULL, updated_at = ? "
-                "WHERE id = ?",
-                (now, item.id),
+                "UPDATE sync_outbox SET idempotency_key = ?, updated_at = ? "
+                "WHERE id = ? AND worker_owner = ?",
+                (new_key, now, item.id, self.worker_id),
             )
+            row = conn.execute("SELECT * FROM sync_outbox WHERE id = ?", (item.id,)).fetchone()
+            conn.commit()
+            return self._row_to_item(row)
+
+    def _mark_delivered(
+        self, item: OutboxItem, *, revision: int, deleted_at: str | None, now: float
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE sync_outbox SET status = 'delivered', last_error = NULL, "
+                "worker_owner = NULL, lease_expires_at = NULL, updated_at = ? "
+                "WHERE id = ? AND worker_owner = ?",
+                (now, item.id, self.worker_id),
+            )
+            if cur.rowcount == 0:
+                conn.rollback()
+                return
             conn.execute(
                 """
                 INSERT INTO sync_resource_state (
@@ -405,17 +481,29 @@ class DurableSyncOutbox:
             conn.commit()
 
     def _mark_retry_or_terminal(
-        self, item: OutboxItem, *, status: OutboxStatus, error: str
+        self,
+        item: OutboxItem,
+        *,
+        status: OutboxStatus,
+        error: str,
+        now: float,
+        retry_after_s: float | None = None,
     ) -> None:
-        now = time.time()
         attempts = item.attempt_count + 1
         if status == "pending":
-            if attempts >= self.max_attempts:
+            if (now - item.created_at) >= self.max_retry_age_s:
                 final_status: OutboxStatus = "terminal_failed"
+                error = f"max_retry_age_exceeded:{error}"
+                next_at = now
+            elif attempts >= self.max_attempts:
+                final_status = "terminal_failed"
                 next_at = now
             else:
                 final_status = "pending"
-                delay = min(self.max_backoff_s, self.base_backoff_s * (2 ** (attempts - 1)))
+                if retry_after_s is not None:
+                    delay = max(self.base_backoff_s, min(self.max_backoff_s, retry_after_s))
+                else:
+                    delay = min(self.max_backoff_s, self.base_backoff_s * (2 ** (attempts - 1)))
                 jitter = random.uniform(0.0, delay * 0.25)
                 next_at = now + delay + jitter
         else:
@@ -427,12 +515,24 @@ class DurableSyncOutbox:
                 """
                 UPDATE sync_outbox
                 SET status = ?, attempt_count = ?, next_attempt_at = ?,
-                    last_error = ?, updated_at = ?
-                WHERE id = ?
+                    last_error = ?, worker_owner = NULL, lease_expires_at = NULL,
+                    updated_at = ?
+                WHERE id = ? AND worker_owner = ?
                 """,
-                (final_status, attempts, next_at, error[:500], now, item.id),
+                (final_status, attempts, next_at, error[:500], now, item.id, self.worker_id),
             )
             conn.commit()
+
+    @staticmethod
+    def _parse_retry_after(resp: httpx.Response) -> float | None:
+        raw = resp.headers.get("retry-after", "").strip()
+        if not raw:
+            return None
+        try:
+            val = float(raw)
+        except ValueError:
+            return None
+        return val if val >= 0.0 else None
 
     def flush_once(
         self,
@@ -457,16 +557,107 @@ class DurableSyncOutbox:
             raise DeviceReauthorizationRequiredError("Missing device credential in vault.")
 
         cloud_url = str(meta["cloud_url"]).rstrip("/")
+        current_device_id = str(meta.get("cloud_device_id", ""))
+        current_install_id = str(meta.get("installation_id", ""))
+        effective_now = now if now is not None else time.time()
         counts = {"delivered": 0, "retried": 0, "conflicts": 0, "reauth": 0, "failed": 0}
         owns_client = client is None
         http = client or httpx.Client(timeout=10.0)
         try:
             while True:
-                item = self._claim_next_due(now=now if now is not None else time.time())
+                item = self._claim_next_due(now=effective_now)
                 if item is None:
                     break
 
+                # R03: Reject cross-account / cross-device queued mutations fail-closed
+                if (
+                    item.cloud_device_id is not None and item.cloud_device_id != current_device_id
+                ) or (
+                    item.installation_id is not None and item.installation_id != current_install_id
+                ):
+                    self._mark_retry_or_terminal(
+                        item,
+                        status="terminal_failed",
+                        error="account_or_device_mismatch",
+                        now=effective_now,
+                    )
+                    counts["failed"] += 1
+                    continue
+
+                if (effective_now - item.created_at) >= self.max_retry_age_s:
+                    self._mark_retry_or_terminal(
+                        item,
+                        status="terminal_failed",
+                        error="max_retry_age_exceeded",
+                        now=effective_now,
+                    )
+                    counts["failed"] += 1
+                    continue
+
                 rev = self.get_resource_revision(item.resource_type, item.resource_id)
+                url = f"{cloud_url}/api/sync/{item.resource_type}/{item.resource_id}"
+
+                # R01: Beyond replay safety horizon, reconcile Cloud state via GET before replaying
+                if (
+                    item.attempt_count >= 1
+                    and (effective_now - item.created_at) >= self.replay_safety_horizon_s
+                ):
+                    try:
+                        rec_resp = http.get(url, headers={"Authorization": f"Bearer {token}"})
+                    except httpx.TransportError as exc:
+                        self._mark_retry_or_terminal(
+                            item,
+                            status="pending",
+                            error=f"reconcile_transport:{exc}",
+                            now=effective_now,
+                        )
+                        counts["retried"] += 1
+                        continue
+
+                    if rec_resp.status_code == 401:
+                        self._mark_retry_or_terminal(
+                            item,
+                            status="reauth_required",
+                            error="http_401_unauthorized",
+                            now=effective_now,
+                        )
+                        meta["reauthorization_required"] = True
+                        meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+                        counts["reauth"] += 1
+                        continue
+
+                    if rec_resp.status_code == 200:
+                        rec_body = rec_resp.json()
+                        if rec_body.get("idempotency_key") == item.idempotency_key:
+                            self._mark_delivered(
+                                item,
+                                revision=int(rec_body.get("revision", rev + 1)),
+                                deleted_at=rec_body.get("deleted_at"),
+                                now=effective_now,
+                            )
+                            counts["delivered"] += 1
+                            continue
+                        if int(rec_body.get("revision", 0)) != rev:
+                            self._mark_retry_or_terminal(
+                                item,
+                                status="conflict",
+                                error="reconciliation_required:cloud_diverged",
+                                now=effective_now,
+                            )
+                            counts["conflicts"] += 1
+                            continue
+                    elif rec_resp.status_code != 404 or rev > 0:
+                        self._mark_retry_or_terminal(
+                            item,
+                            status="conflict",
+                            error=f"reconcile_http_{rec_resp.status_code}",
+                            now=effective_now,
+                        )
+                        counts["conflicts"] += 1
+                        continue
+
+                    item = self._rotate_item_idempotency_key(item, now=effective_now)
+
                 headers: dict[str, str] = {
                     "Authorization": f"Bearer {token}",
                     "Idempotency-Key": item.idempotency_key,
@@ -474,7 +665,6 @@ class DurableSyncOutbox:
                 if rev > 0 or item.operation == "DELETE":
                     headers["If-Match"] = f'"{rev}"'
 
-                url = f"{cloud_url}/api/sync/{item.resource_type}/{item.resource_id}"
                 try:
                     if item.operation == "PUT":
                         headers["Content-Type"] = "application/json"
@@ -482,35 +672,56 @@ class DurableSyncOutbox:
                     else:
                         resp = http.delete(url, headers=headers)
                 except httpx.TransportError as exc:
-                    self._mark_retry_or_terminal(item, status="pending", error=f"transport:{exc}")
+                    self._mark_retry_or_terminal(
+                        item, status="pending", error=f"transport:{exc}", now=effective_now
+                    )
                     counts["retried"] += 1
                     continue
 
                 if resp.status_code in (200, 201):
                     body = resp.json()
                     new_rev = int(body.get("revision", rev + 1))
-                    self._mark_delivered(item, revision=new_rev, deleted_at=body.get("deleted_at"))
+                    self._mark_delivered(
+                        item,
+                        revision=new_rev,
+                        deleted_at=body.get("deleted_at"),
+                        now=effective_now,
+                    )
                     counts["delivered"] += 1
                 elif resp.status_code in (429, 502, 503, 504):
+                    retry_after = self._parse_retry_after(resp) if resp.status_code == 429 else None
                     self._mark_retry_or_terminal(
-                        item, status="pending", error=f"http_{resp.status_code}"
+                        item,
+                        status="pending",
+                        error=f"http_{resp.status_code}",
+                        now=effective_now,
+                        retry_after_s=retry_after,
                     )
                     counts["retried"] += 1
                 elif resp.status_code == 401:
                     self._mark_retry_or_terminal(
-                        item, status="reauth_required", error="http_401_unauthorized"
+                        item,
+                        status="reauth_required",
+                        error="http_401_unauthorized",
+                        now=effective_now,
                     )
                     meta["reauthorization_required"] = True
                     meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
                     counts["reauth"] += 1
                 elif resp.status_code in (409, 412, 428):
                     self._mark_retry_or_terminal(
-                        item, status="conflict", error=f"http_{resp.status_code}"
+                        item,
+                        status="conflict",
+                        error=f"http_{resp.status_code}",
+                        now=effective_now,
                     )
                     counts["conflicts"] += 1
                 else:
                     self._mark_retry_or_terminal(
-                        item, status="terminal_failed", error=f"http_{resp.status_code}"
+                        item,
+                        status="terminal_failed",
+                        error=f"http_{resp.status_code}",
+                        now=effective_now,
                     )
                     counts["failed"] += 1
         finally:
@@ -532,6 +743,12 @@ class DurableSyncOutbox:
             attempt_count=int(row["attempt_count"]),
             next_attempt_at=float(row["next_attempt_at"]),
             last_error=row["last_error"],
+            cloud_device_id=row["cloud_device_id"],
+            installation_id=row["installation_id"],
+            worker_owner=row["worker_owner"],
+            lease_expires_at=(
+                float(row["lease_expires_at"]) if row["lease_expires_at"] is not None else None
+            ),
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
         )
