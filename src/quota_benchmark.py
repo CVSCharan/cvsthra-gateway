@@ -206,9 +206,12 @@ def forecast_quota_exhaustion(
 
         window_hours = _WINDOW_DURATIONS_HOURS.get(wtype, 24.0)
         resets_dt = _parse_iso(row["resets_at"])
-        obs_dt = _parse_iso(row["observed_at"]) or ref_now
+        obs_dt = _parse_iso(row["observed_at"])
+        is_stale_or_invalid = obs_dt is None or (
+            (ref_now - obs_dt).total_seconds() > (window_hours * 2.0 * 3600.0)
+        )
 
-        if used is not None and used > 0.0:
+        if not is_stale_or_invalid and obs_dt is not None and used is not None and used > 0.0:
             if resets_dt is not None:
                 window_start = resets_dt.timestamp() - (window_hours * 3600.0)
                 elapsed_hours = max(0.25, (obs_dt.timestamp() - window_start) / 3600.0)
@@ -290,7 +293,7 @@ class BenchmarkCaseResult(BaseModel):
     category: Literal["tool_calling", "structured_json", "code_patch", "reasoning"]
     passed: bool
     latency_ms: float
-    cost_usd: float
+    cost_usd: float | None = None
     detail: str
 
 
@@ -303,13 +306,14 @@ class BenchmarkRunResult(BaseModel):
     suite_name: str
     model_id: str
     provider_account_id: str | None = None
+    execution_mode: Literal["fixture_mock", "live_provider"] = "fixture_mock"
     total_cases: int
     passed_cases: int
     pass_rate: float
     tool_call_accuracy: float | None = None
     avg_latency_ms: float
     p95_latency_ms: float
-    total_cost_usd: float
+    total_cost_usd: float | None = None
     cost_per_success_usd: float | None = None
     cases: list[BenchmarkCaseResult]
     created_at: str
@@ -324,13 +328,14 @@ class BenchmarkRunSummary(BaseModel):
     suite_name: str
     model_id: str
     provider_account_id: str | None = None
+    execution_mode: Literal["fixture_mock", "live_provider"] = "fixture_mock"
     total_cases: int
     passed_cases: int
     pass_rate: float
     tool_call_accuracy: float | None = None
     avg_latency_ms: float
     p95_latency_ms: float
-    total_cost_usd: float
+    total_cost_usd: float | None = None
     cost_per_success_usd: float | None = None
     created_at: str
 
@@ -490,12 +495,21 @@ def run_benchmark_suite(
     suite_name: str = "core-v1",
     cases: list[BenchmarkCase] | None = None,
     transport: httpx.BaseTransport | None = None,
+    allow_paid: bool = False,
 ) -> BenchmarkRunResult:
     """Execute deterministic benchmark cases, score quality/latency/cost, and persist to SQLite."""
     db.init_db(settings.db_path)
     selected_cases = cases or DEFAULT_BENCHMARK_CASES
     if not selected_cases:
         raise ValueError("Benchmark suite must contain at least one case.")
+
+    execution_mode: Literal["fixture_mock", "live_provider"] = (
+        "fixture_mock" if transport is not None else "live_provider"
+    )
+    if execution_mode == "live_provider" and not model_id.endswith(":free") and not allow_paid:
+        raise PermissionError(
+            f"Live benchmark for non-free model {model_id!r} requires explicit allow_paid=True"
+        )
 
     if not settings.openrouter_api_key or settings.openrouter_api_key.startswith(
         "sk-or-v1-replace"
@@ -513,12 +527,13 @@ def run_benchmark_suite(
 
     case_results: list[BenchmarkCaseResult] = []
     latencies: list[float] = []
-    total_cost = 0.0
+    known_costs: list[float] = []
+    all_costs_known = True
 
     with httpx.Client(timeout=30.0, transport=transport) as client:
         for case in selected_cases:
             t0 = time.perf_counter()
-            cost_usd = 0.0
+            cost_usd: float | None = None
             passed = False
             detail = ""
             try:
@@ -531,21 +546,24 @@ def run_benchmark_suite(
                 data = resp.json()
                 usage = data.get("usage") or {}
                 if isinstance(usage, dict) and usage.get("cost") is not None:
-                    cost_usd = max(0.0, float(usage["cost"]))
+                    cost_usd = round(max(0.0, float(usage["cost"])), 8)
                 passed, detail = _evaluate_case(case, data)
             except Exception as exc:
                 passed = False
                 detail = f"error: {type(exc).__name__}"
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             latencies.append(latency_ms)
-            total_cost += cost_usd
+            if cost_usd is None:
+                all_costs_known = False
+            else:
+                known_costs.append(cost_usd)
             case_results.append(
                 BenchmarkCaseResult(
                     case_id=case.case_id,
                     category=case.category,
                     passed=passed,
                     latency_ms=latency_ms,
-                    cost_usd=round(cost_usd, 8),
+                    cost_usd=cost_usd,
                     detail=detail,
                 )
             )
@@ -561,9 +579,20 @@ def run_benchmark_suite(
 
     avg_latency = round(sum(latencies) / total_cases, 2)
     p95_latency = _p95(latencies)
-    total_cost_rounded = round(total_cost, 8)
-    cost_per_success = round(total_cost_rounded / passed_cases, 8) if passed_cases > 0 else None
+    total_cost_rounded: float | None = round(sum(known_costs), 8) if all_costs_known else None
+    cost_per_success: float | None = (
+        round(total_cost_rounded / passed_cases, 8)
+        if total_cost_rounded is not None and passed_cases > 0
+        else None
+    )
     created_at = _utc_now().isoformat()
+    meta_blob = json.dumps(
+        {
+            "execution_mode": execution_mode,
+            "cost_known": all_costs_known,
+            "cases": [c.model_dump() for c in case_results],
+        }
+    )
 
     with db.get_connection(settings.db_path) as conn:
         cur = conn.execute(
@@ -585,9 +614,9 @@ def run_benchmark_suite(
                 tool_acc,
                 avg_latency,
                 p95_latency,
-                total_cost_rounded,
+                total_cost_rounded if total_cost_rounded is not None else 0.0,
                 cost_per_success,
-                json.dumps([c.model_dump() for c in case_results]),
+                meta_blob,
                 created_at,
             ),
         )
@@ -599,6 +628,7 @@ def run_benchmark_suite(
         suite_name=suite_name,
         model_id=model_id,
         provider_account_id=provider_account_id,
+        execution_mode=execution_mode,
         total_cases=total_cases,
         passed_cases=passed_cases,
         pass_rate=pass_rate,
@@ -637,7 +667,7 @@ def list_benchmark_runs(
             f"""
             SELECT id, suite_name, model_id, provider_account_id, total_cases, passed_cases,
                    pass_rate, tool_call_accuracy, avg_latency_ms, p95_latency_ms,
-                   total_cost_usd, cost_per_success_usd, created_at
+                   total_cost_usd, cost_per_success_usd, results_json, created_at
             FROM benchmark_runs
             {where_sql}
             ORDER BY id DESC
@@ -646,28 +676,44 @@ def list_benchmark_runs(
             tuple(params),
         ).fetchall()
 
-    return [
-        BenchmarkRunSummary(
-            id=int(r["id"]),
-            suite_name=str(r["suite_name"]),
-            model_id=str(r["model_id"]),
-            provider_account_id=r["provider_account_id"],
-            total_cases=int(r["total_cases"]),
-            passed_cases=int(r["passed_cases"]),
-            pass_rate=float(r["pass_rate"]),
-            tool_call_accuracy=(
-                float(r["tool_call_accuracy"]) if r["tool_call_accuracy"] is not None else None
-            ),
-            avg_latency_ms=float(r["avg_latency_ms"]),
-            p95_latency_ms=float(r["p95_latency_ms"]),
-            total_cost_usd=float(r["total_cost_usd"]),
-            cost_per_success_usd=(
-                float(r["cost_per_success_usd"]) if r["cost_per_success_usd"] is not None else None
-            ),
-            created_at=str(r["created_at"]),
+    summaries: list[BenchmarkRunSummary] = []
+    for r in rows:
+        exec_mode: Literal["fixture_mock", "live_provider"] = "fixture_mock"
+        cost_known = True
+        try:
+            parsed_blob = json.loads(str(r["results_json"]))
+            if isinstance(parsed_blob, dict):
+                raw_mode = parsed_blob.get("execution_mode")
+                if raw_mode in ("fixture_mock", "live_provider"):
+                    exec_mode = raw_mode
+                cost_known = bool(parsed_blob.get("cost_known", True))
+        except Exception:
+            pass
+        summaries.append(
+            BenchmarkRunSummary(
+                id=int(r["id"]),
+                suite_name=str(r["suite_name"]),
+                model_id=str(r["model_id"]),
+                provider_account_id=r["provider_account_id"],
+                execution_mode=exec_mode,
+                total_cases=int(r["total_cases"]),
+                passed_cases=int(r["passed_cases"]),
+                pass_rate=float(r["pass_rate"]),
+                tool_call_accuracy=(
+                    float(r["tool_call_accuracy"]) if r["tool_call_accuracy"] is not None else None
+                ),
+                avg_latency_ms=float(r["avg_latency_ms"]),
+                p95_latency_ms=float(r["p95_latency_ms"]),
+                total_cost_usd=float(r["total_cost_usd"]) if cost_known else None,
+                cost_per_success_usd=(
+                    float(r["cost_per_success_usd"])
+                    if cost_known and r["cost_per_success_usd"] is not None
+                    else None
+                ),
+                created_at=str(r["created_at"]),
+            )
         )
-        for r in rows
-    ]
+    return summaries
 
 
 def compare_benchmark_leaderboard(

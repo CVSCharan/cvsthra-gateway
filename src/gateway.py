@@ -909,13 +909,18 @@ async def api_run_benchmark(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Missing 'model_id' field")
     suite_name = str(body.get("suite_name") or "core-v1").strip() or "core-v1"
     account_id = body.get("provider_account_id")
-    return quota_benchmark.run_benchmark_suite(
-        model_id,
-        settings,
-        provider_account_id=str(account_id) if account_id else None,
-        suite_name=suite_name,
-        transport=app.state.sync_transport,
-    ).model_dump()
+    allow_paid = bool(body.get("allow_paid", False))
+    try:
+        return quota_benchmark.run_benchmark_suite(
+            model_id,
+            settings,
+            provider_account_id=str(account_id) if account_id else None,
+            suite_name=suite_name,
+            transport=app.state.sync_transport,
+            allow_paid=allow_paid,
+        ).model_dump()
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @app.get("/api/budget", response_model=schemas.BudgetResponse, dependencies=[Depends(_verify_auth)])

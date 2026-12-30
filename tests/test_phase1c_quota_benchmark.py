@@ -218,3 +218,57 @@ def test_benchmark_lab_harness_leaderboard_and_gateway_api(tmp_path: Path) -> No
     finally:
         gateway.settings = orig_settings
         gateway.app.state.sync_transport = orig_transport
+
+
+def test_stale_quota_unknown_benchmark_cost_and_paid_guard(tmp_path: Path) -> None:
+    """Stale/invalid quota preserves None; unknown cost != 0.0; paid live benchmark blocked."""
+    import pytest
+
+    db_path = tmp_path / "gw-stale.db"
+    ref_now = datetime(2026, 12, 31, 12, 0, 0, tzinfo=timezone.utc)
+    _seed_account(
+        db_path,
+        account_id="acct-stale",
+        provider="groq",
+        billing_class="free_inference",
+        label="Stale Groq",
+        expires_at=None,
+    )
+    record_usage_observation(
+        db_path,
+        "acct-stale",
+        UsageObservation(
+            window_type="5h",
+            used=50.0,
+            limit_value=100.0,
+            remaining_value=50.0,
+            confidence="estimated",
+            source_provenance="header",
+            observed_at=(ref_now - timedelta(hours=24)).isoformat(),
+        ),
+    )
+    forecasts = quota_benchmark.forecast_quota_exhaustion(db_path, now=ref_now)
+    assert len(forecasts) == 1
+    assert forecasts[0].burn_rate_per_hour is None
+    assert forecasts[0].projected_exhaustion_before_reset is None
+
+    cfg = Settings(db_path=db_path, openrouter_api_key="sk-or-v1-test")
+
+    def no_cost_transport(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": "47"}}]})
+
+    res = quota_benchmark.run_benchmark_suite(
+        "qwen/qwen3-coder:free",
+        cfg,
+        cases=[quota_benchmark.DEFAULT_BENCHMARK_CASES[-1]],
+        transport=httpx.MockTransport(no_cost_transport),
+    )
+    assert res.execution_mode == "fixture_mock"
+    assert res.total_cost_usd is None
+    assert res.cost_per_success_usd is None
+    summaries = quota_benchmark.list_benchmark_runs(db_path)
+    assert summaries[0].total_cost_usd is None
+    assert summaries[0].execution_mode == "fixture_mock"
+
+    with pytest.raises(PermissionError, match="allow_paid=True"):
+        quota_benchmark.run_benchmark_suite("openai/gpt-4o", cfg, transport=None, allow_paid=False)
