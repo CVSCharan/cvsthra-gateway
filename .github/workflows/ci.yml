@@ -73,3 +73,51 @@ jobs:
           npm run lint
           npm test
           npm run build
+
+  postgres-sync-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: ["16", "17"]
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Gateway candidate
+        uses: actions/checkout@v7.0.1
+
+      - name: Checkout pinned Cloud integration baseline
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: CVSCharan/cvsthra-cloud
+          ref: 7571cb8eb69381f7eda28809b78c69efe719f048
+          path: cvsthra-cloud-e2e
+
+      - name: Install PostgreSQL ${{ matrix.pg_version }} binaries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-${{ matrix.pg_version }}
+          echo "/usr/lib/postgresql/${{ matrix.pg_version }}/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install Cloud dependencies
+        working-directory: cvsthra-cloud-e2e
+        run: bun install --frozen-lockfile
+
+      - name: Install Gateway dependencies (locked)
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Sync Gateway venv
+        run: uv sync --locked
+
+      - name: Run mandatory Gateway-to-Cloud PostgreSQL ${{ matrix.pg_version }} E2E
+        env:
+          CVSTHRA_CLOUD_DIR: ${{ github.workspace }}/cvsthra-cloud-e2e
+          CVSTHRA_REQUIRE_PG_E2E: "1"
+        run: uv run pytest tests/test_s5_cloud_gateway_e2e.py tests/test_s4_live_sync_pg_e2e.py -v --tb=short
