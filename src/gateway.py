@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 
 from src import (
     __version__,
+    agent_runtime,
     alerts,
     anthropic_adapter,
     bandit,
@@ -113,6 +114,9 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         stale = db.prune_stale_budget_reservations(settings.db_path)
         if stale:
             logger.warning("Pruned %d stale budget reservation(s) from a previous run", stale)
+        recovered = agent_runtime.recover_orphaned_runs(settings.db_path)
+        if recovered:
+            logger.warning("Recovered %d orphaned agent run(s) on boot", len(recovered))
         yield
     finally:
         await _app.state.shared_client.aclose()
@@ -921,6 +925,108 @@ async def api_run_benchmark(request: Request) -> dict[str, Any]:
         ).model_dump()
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.get("/api/runtime/tasks", dependencies=[Depends(_verify_auth)])
+def api_list_runtime_tasks(
+    status: agent_runtime.TaskStatus | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """List local AgentTask records."""
+    tasks = agent_runtime.list_tasks(settings.db_path, status=status, limit=limit)
+    return {"tasks": [t.model_dump() for t in tasks]}
+
+
+@app.post("/api/runtime/tasks", dependencies=[Depends(_verify_auth)])
+async def api_create_runtime_task(request: Request) -> dict[str, Any]:
+    """Create a local AgentTask idempotently with explicit workspace policy."""
+    body = await _read_json_body(request)
+    objective = str(body.get("objective") or "").strip()
+    workspace_root = str(body.get("workspace_root") or "").strip()
+    if not objective or not workspace_root:
+        raise HTTPException(status_code=400, detail="Missing 'objective' or 'workspace_root'")
+    try:
+        policy = agent_runtime.RuntimePolicy(
+            workspace_root=workspace_root,
+            max_runtime_seconds=int(body.get("max_runtime_seconds", 600)),
+            max_events=int(body.get("max_events", 500)),
+            allow_network=bool(body.get("allow_network", False)),
+            require_approval_for_writes=bool(body.get("require_approval_for_writes", True)),
+            local_only=bool(body.get("local_only", True)),
+        )
+        task = agent_runtime.create_task(
+            settings.db_path,
+            workspace_id=str(body.get("workspace_id") or "default"),
+            objective=objective,
+            policy=policy,
+            assigned_agent=str(body.get("assigned_agent") or "local-agent"),
+            assigned_model=str(body.get("assigned_model") or "openrouter/free"),
+            idempotency_key=(
+                str(body.get("idempotency_key")) if body.get("idempotency_key") else None
+            ),
+            budget_limit_usd=float(body.get("budget_limit_usd", 0.0)),
+        )
+        return task.model_dump()
+    except agent_runtime.RuntimeSecurityError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/runtime/tasks/{task_id}", dependencies=[Depends(_verify_auth)])
+def api_get_runtime_task(task_id: str) -> dict[str, Any]:
+    """Fetch a single AgentTask by ID."""
+    task = agent_runtime.get_task(settings.db_path, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task.model_dump()
+
+
+@app.post("/api/runtime/tasks/{task_id}/cancel", dependencies=[Depends(_verify_auth)])
+async def api_cancel_runtime_task(task_id: str, request: Request) -> dict[str, Any]:
+    """Cancel an AgentTask and any owned running processes."""
+    body = await _read_json_body(request)
+    reason = str(body.get("reason") or "cancelled_via_api")
+    try:
+        task = agent_runtime.cancel_task_and_runs(settings.db_path, task_id, reason=reason)
+        return task.model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/runtime/tasks/{task_id}/events", dependencies=[Depends(_verify_auth)])
+def api_list_runtime_events(
+    task_id: str, after_cursor: int = 0, limit: int = 100
+) -> dict[str, Any]:
+    """Replay bounded AgentEvent stream for task_id after cursor_id."""
+    if agent_runtime.get_task(settings.db_path, task_id) is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    events = agent_runtime.list_task_events(
+        settings.db_path, task_id, after_cursor=after_cursor, limit=limit
+    )
+    return {"events": [e.model_dump() for e in events]}
+
+
+@app.post("/api/runtime/approvals/{approval_id}/decide", dependencies=[Depends(_verify_auth)])
+async def api_decide_runtime_approval(approval_id: str, request: Request) -> dict[str, Any]:
+    """Approve or deny a pending AgentApproval gate."""
+    body = await _read_json_body(request)
+    decision = str(body.get("decision") or "").strip()
+    if decision not in ("approved", "denied"):
+        raise HTTPException(status_code=400, detail="Decision must be 'approved' or 'denied'")
+    try:
+        apr = agent_runtime.decide_approval(
+            settings.db_path,
+            approval_id,
+            decision=decision,  # type: ignore[arg-type]
+            decided_by=str(body.get("decided_by") or "owner"),
+            note=str(body.get("note")) if body.get("note") else None,
+        )
+        return apr.model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except agent_runtime.InvalidStateTransitionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/api/budget", response_model=schemas.BudgetResponse, dependencies=[Depends(_verify_auth)])

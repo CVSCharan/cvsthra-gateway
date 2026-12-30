@@ -154,7 +154,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 
 _V2_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS provider_accounts (
@@ -300,6 +300,97 @@ def _apply_v4_schema(conn: sqlite3.Connection) -> None:
     conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
 
+def _apply_v5_schema(conn: sqlite3.Connection) -> None:
+    """Create Core Local Agent Runtime tables (Phase 1C Sprint 2 / 1C-02)."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS agent_tasks (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            execution_target TEXT NOT NULL DEFAULT 'local_worktree',
+            parent_task_id TEXT,
+            assigned_agent TEXT NOT NULL DEFAULT 'local-agent',
+            assigned_model TEXT NOT NULL DEFAULT 'openrouter/free',
+            objective TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(
+                status IN (
+                    'draft', 'queued', 'preparing', 'running', 'needs_input',
+                    'awaiting_review', 'completed', 'failed', 'cancelled',
+                    'timed_out', 'interrupted'
+                )
+            ),
+            idempotency_key TEXT UNIQUE,
+            budget_limit_usd REAL NOT NULL DEFAULT 0.0 CHECK(budget_limit_usd >= 0),
+            budget_reserved_usd REAL NOT NULL DEFAULT 0.0 CHECK(budget_reserved_usd >= 0),
+            budget_actual_usd REAL CHECK(budget_actual_usd IS NULL OR budget_actual_usd >= 0),
+            policy_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_tasks_status_created
+            ON agent_tasks(status, created_at);
+
+        CREATE TABLE IF NOT EXISTS agent_runs (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES agent_tasks(id) ON DELETE CASCADE,
+            attempt INTEGER NOT NULL CHECK(attempt >= 1),
+            status TEXT NOT NULL CHECK(
+                status IN (
+                    'preparing', 'running', 'completed', 'failed',
+                    'cancelled', 'timed_out', 'interrupted'
+                )
+            ),
+            pid INTEGER,
+            process_started_at REAL,
+            worker_owner TEXT,
+            worktree_path TEXT,
+            branch_name TEXT,
+            checkpoint_ref TEXT,
+            lease_expires_at REAL,
+            heartbeat_at REAL,
+            started_at TEXT NOT NULL,
+            ended_at TEXT,
+            error_summary TEXT,
+            UNIQUE(task_id, attempt)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_task_status
+            ON agent_runs(task_id, status);
+
+        CREATE TABLE IF NOT EXISTS agent_events (
+            cursor_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL REFERENCES agent_tasks(id) ON DELETE CASCADE,
+            run_id TEXT REFERENCES agent_runs(id) ON DELETE CASCADE,
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_events_task_cursor
+            ON agent_events(task_id, cursor_id);
+
+        CREATE TABLE IF NOT EXISTS agent_approvals (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES agent_tasks(id) ON DELETE CASCADE,
+            run_id TEXT REFERENCES agent_runs(id) ON DELETE CASCADE,
+            action_type TEXT NOT NULL CHECK(
+                action_type IN (
+                    'workspace_write', 'command_exec', 'budget_override', 'checkpoint_rollback'
+                )
+            ),
+            action_summary TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'denied', 'expired')),
+            requested_by TEXT NOT NULL,
+            decided_by TEXT,
+            decision_note TEXT,
+            created_at TEXT NOT NULL,
+            decided_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_approvals_task_status
+            ON agent_approvals(task_id, status);
+        """
+    )
+    conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+
+
 def init_db(db_path: Path) -> None:
     """Read schema version before mutation, reject newer DBs, and apply migrations atomically."""
     with _DB_INIT_LOCK:
@@ -324,6 +415,8 @@ def init_db(db_path: Path) -> None:
                     _apply_v3_schema(conn)
                 if version < 4:
                     _apply_v4_schema(conn)
+                if version < 5:
+                    _apply_v5_schema(conn)
                 conn.commit()
             except Exception:
                 conn.rollback()
