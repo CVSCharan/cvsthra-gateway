@@ -75,12 +75,21 @@ def test_linux_secret_service_or_fail_closed(
     monkeypatch.delenv("CVSTHRA_ALLOW_INSECURE_FILE_VAULT", raising=False)
     if os.getenv("DBUS_SESSION_BUS_ADDRESS"):
         vault = select_credential_vault(tmp_path)
+        assert vault.backend_name == "linux_secret_service"
         account = f"test-{uuid.uuid4()}"
         try:
-            vault.set_secret(account, "cvsthra_dev_linux_secret")
-            assert vault.get_secret(account) == "cvsthra_dev_linux_secret"
+            vault.set_secret(account, "cvsthra_dev_linux_secret_1")
+            assert vault.get_secret(account) == "cvsthra_dev_linux_secret_1"
+            vault.set_secret(account, "cvsthra_dev_linux_secret_2")
+            assert vault.get_secret(account) == "cvsthra_dev_linux_secret_2"
         finally:
             assert vault.delete_secret(account) is True
+            assert vault.get_secret(account) is None
+
+        # Verify unavailable D-Bus session fails closed (no silent plaintext downgrade)
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        with pytest.raises(CredentialVaultUnavailableError, match="Refusing silent plaintext"):
+            select_credential_vault(tmp_path)
     else:
         with pytest.raises(CredentialVaultUnavailableError, match="Refusing silent plaintext"):
             select_credential_vault(tmp_path)
