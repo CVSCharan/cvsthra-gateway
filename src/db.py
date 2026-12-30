@@ -154,7 +154,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 _V2_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS provider_accounts (
@@ -273,6 +273,33 @@ def _apply_v3_schema(conn: sqlite3.Connection) -> None:
     conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
 
+def _apply_v4_schema(conn: sqlite3.Connection) -> None:
+    """Create benchmark_runs table for Phase 1C Model Benchmark Lab."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS benchmark_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            suite_name TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            provider_account_id TEXT,
+            total_cases INTEGER NOT NULL,
+            passed_cases INTEGER NOT NULL,
+            pass_rate REAL NOT NULL,
+            tool_call_accuracy REAL,
+            avg_latency_ms REAL NOT NULL,
+            p95_latency_ms REAL NOT NULL,
+            total_cost_usd REAL NOT NULL DEFAULT 0.0,
+            cost_per_success_usd REAL,
+            results_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_benchmark_runs_model_suite
+            ON benchmark_runs(model_id, suite_name, created_at);
+        """
+    )
+    conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+
+
 def init_db(db_path: Path) -> None:
     """Read schema version before mutation, reject newer DBs, and apply migrations atomically."""
     with _DB_INIT_LOCK:
@@ -295,6 +322,8 @@ def init_db(db_path: Path) -> None:
                     _apply_v2_schema(conn)
                 if version < 3:
                     _apply_v3_schema(conn)
+                if version < 4:
+                    _apply_v4_schema(conn)
                 conn.commit()
             except Exception:
                 conn.rollback()

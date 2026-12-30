@@ -38,6 +38,7 @@ from src import (
     meta_router,
     otel,
     provider_pool,
+    quota_benchmark,
     responses_adapter,
     routes_hermes,
     routes_workspace,
@@ -860,6 +861,61 @@ async def api_smoke_test(request: Request) -> dict[str, Any]:
         settings,
         transport=app.state.sync_transport,
     )
+
+
+@app.get(
+    "/api/quota/intelligence",
+    dependencies=[Depends(_verify_auth)],
+)
+def api_quota_intelligence(warn_days: int = 7) -> dict[str, Any]:
+    """Return promo credit expiry alerts and quota burn-rate/exhaustion forecasts."""
+    bounded_days = max(1, min(int(warn_days), 90))
+    return quota_benchmark.get_quota_intelligence_summary(
+        settings.db_path, warn_within_days=bounded_days
+    ).model_dump()
+
+
+@app.get(
+    "/api/benchmarks",
+    dependencies=[Depends(_verify_auth)],
+)
+def api_list_benchmarks(
+    model_id: str | None = None,
+    suite_name: str | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Return Model Benchmark Lab run history and aggregated leaderboard."""
+    runs = quota_benchmark.list_benchmark_runs(
+        settings.db_path, model_id=model_id, suite_name=suite_name, limit=limit
+    )
+    leaderboard = quota_benchmark.compare_benchmark_leaderboard(
+        settings.db_path, suite_name=suite_name
+    )
+    return {
+        "runs": [r.model_dump() for r in runs],
+        "leaderboard": [e.model_dump() for e in leaderboard],
+    }
+
+
+@app.post(
+    "/api/actions/benchmark",
+    dependencies=[Depends(_verify_auth)],
+)
+async def api_run_benchmark(request: Request) -> dict[str, Any]:
+    """Execute the deterministic Model Benchmark Lab suite and persist results."""
+    body = await _read_json_body(request)
+    model_id = str(body.get("model_id") or body.get("model") or "").strip()
+    if not model_id:
+        raise HTTPException(status_code=400, detail="Missing 'model_id' field")
+    suite_name = str(body.get("suite_name") or "core-v1").strip() or "core-v1"
+    account_id = body.get("provider_account_id")
+    return quota_benchmark.run_benchmark_suite(
+        model_id,
+        settings,
+        provider_account_id=str(account_id) if account_id else None,
+        suite_name=suite_name,
+        transport=app.state.sync_transport,
+    ).model_dump()
 
 
 @app.get("/api/budget", response_model=schemas.BudgetResponse, dependencies=[Depends(_verify_auth)])
