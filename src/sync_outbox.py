@@ -387,6 +387,30 @@ class DurableSyncOutbox:
                 rows = conn.execute("SELECT * FROM sync_outbox ORDER BY id ASC").fetchall()
             return [self._row_to_item(r) for r in rows]
 
+    def retry_terminal(self, item_id: int, *, now: float | None = None) -> bool:
+        """Explicitly re-queue a terminal_failed or conflict item with a fresh idempotency key."""
+        effective_now = now if now is not None else time.time()
+        new_key = f"gw-{uuid.uuid4().hex}"
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE sync_outbox
+                SET status = 'pending',
+                    idempotency_key = ?,
+                    attempt_count = 0,
+                    next_attempt_at = ?,
+                    last_error = NULL,
+                    worker_owner = NULL,
+                    lease_token = NULL,
+                    lease_expires_at = NULL,
+                    updated_at = ?
+                WHERE id = ? AND status IN ('terminal_failed', 'conflict')
+                """,
+                (new_key, effective_now, effective_now, item_id),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
     def prune_terminal(self, *, older_than_seconds: float = 86400.0) -> int:
         cutoff = time.time() - older_than_seconds
         with self._lock, self._connect() as conn:
@@ -581,7 +605,8 @@ class DurableSyncOutbox:
                 item = self._claim_next_due(now=effective_now)
                 if item is None:
                     break
-                # Clamp against persisted timestamps so clock rollbacks cannot extend replay age
+                # Clamp against persisted timestamps and flag clock rollbacks for reconciliation
+                clock_rollback = effective_now < item.updated_at or effective_now < item.created_at
                 item_now = max(effective_now, item.updated_at, item.created_at)
 
                 # R03: Reject cross-account / cross-device queued mutations fail-closed
@@ -612,10 +637,9 @@ class DurableSyncOutbox:
                 rev = self.get_resource_revision(item.resource_type, item.resource_id)
                 url = f"{cloud_url}/api/sync/{item.resource_type}/{item.resource_id}"
 
-                # R01: Beyond replay safety horizon, reconcile Cloud state via GET before replaying
-                if (
-                    item.attempt_count >= 1
-                    and (item_now - item.created_at) >= self.replay_safety_horizon_s
+                # R01: Beyond replay safety horizon or after clock rollback, reconcile via GET
+                if item.attempt_count >= 1 and (
+                    clock_rollback or (item_now - item.created_at) >= self.replay_safety_horizon_s
                 ):
                     try:
                         rec_resp = http.get(url, headers={"Authorization": f"Bearer {token}"})
