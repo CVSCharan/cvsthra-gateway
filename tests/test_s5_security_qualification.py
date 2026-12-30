@@ -165,18 +165,59 @@ def test_retry_terminal_and_privacy_nested_secret_rejection(tmp_path: Path) -> N
 
     assert outbox.retry_terminal(item.id, now=1002.0) is True
     requeued = outbox.list_items(status="pending")[0]
-    assert requeued.idempotency_key != item.idempotency_key
+    assert requeued.reconcile_required is True
+    assert requeued.idempotency_key == item.idempotency_key
+
+    # Case A: Prior attempt committed on Cloud -> GET reconciliation marks delivered (no PUT!)
+    seen_methods: list[str] = []
+
+    def committed_handler(req: httpx.Request) -> httpx.Response:
+        seen_methods.append(req.method)
+        return httpx.Response(
+            200,
+            json={"revision": 1, "idempotency_key": item.idempotency_key, "deleted_at": None},
+        )
+
     res_ok = outbox.flush_once(
+        data_dir=gw,
+        vault=vault,
+        client=httpx.Client(transport=httpx.MockTransport(committed_handler)),
+        now=1003.0,
+    )
+    assert res_ok["delivered"] == 1
+    assert seen_methods == ["GET"]
+
+    # Case B: Conflict item re-queued -> GET sees diverged Cloud -> stays conflict
+    item_c = outbox.enqueue(
+        resource_type="project",
+        resource_id="p-term-conf",
+        operation="PUT",
+        raw_domain_input={"id": "p-term-conf", "name": "TermConf"},
+        cloud_device_id=meta.cloud_device_id,
+        installation_id=meta.installation_id,
+        now=1004.0,
+    )
+    outbox.flush_once(
+        data_dir=gw,
+        vault=vault,
+        client=httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(412))),
+        now=1005.0,
+    )
+    assert outbox.retry_terminal(item_c.id, now=1006.0) is True
+    res_conf = outbox.flush_once(
         data_dir=gw,
         vault=vault,
         client=httpx.Client(
             transport=httpx.MockTransport(
-                lambda req: httpx.Response(201, json={"revision": 1, "deleted_at": None})
+                lambda req: httpx.Response(
+                    200,
+                    json={"revision": 2, "idempotency_key": "other-dev", "deleted_at": None},
+                )
             )
         ),
-        now=1003.0,
+        now=1007.0,
     )
-    assert res_ok["delivered"] == 1
+    assert res_conf["conflicts"] == 1
 
 
 def test_s5_live_pg_idempotency_physical_expiry_and_cloud_restart(tmp_path: Path) -> None:

@@ -98,6 +98,7 @@ class OutboxItem:
     worker_owner: str | None
     lease_token: str | None
     lease_expires_at: float | None
+    reconcile_required: bool
     created_at: float
     updated_at: float
 
@@ -202,6 +203,7 @@ CREATE TABLE IF NOT EXISTS sync_outbox (
     worker_owner TEXT,
     lease_token TEXT,
     lease_expires_at REAL,
+    reconcile_required INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -272,6 +274,7 @@ class DurableSyncOutbox:
                 ("worker_owner", "TEXT"),
                 ("lease_token", "TEXT"),
                 ("lease_expires_at", "REAL"),
+                ("reconcile_required", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 if col_name not in cols:
                     conn.execute(f"ALTER TABLE sync_outbox ADD COLUMN {col_name} {col_def}")
@@ -353,9 +356,10 @@ class DurableSyncOutbox:
                     resource_type, resource_id, operation, idempotency_key,
                     envelope_json, status, attempt_count, next_attempt_at,
                     last_error, cloud_device_id, installation_id,
-                    worker_owner, lease_expires_at, created_at, updated_at
+                    worker_owner, lease_expires_at,
+                    reconcile_required, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?, NULL, NULL, ?, ?)
+                VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?, NULL, NULL, 0, ?, ?)
                 """,
                 (
                     resource_type,
@@ -388,10 +392,18 @@ class DurableSyncOutbox:
             return [self._row_to_item(r) for r in rows]
 
     def retry_terminal(self, item_id: int, *, now: float | None = None) -> bool:
-        """Explicitly re-queue a terminal_failed or conflict item with a fresh idempotency key."""
+        """Re-queue terminal_failed/conflict item; forces GET reconciliation if attempted."""
         effective_now = now if now is not None else time.time()
-        new_key = f"gw-{uuid.uuid4().hex}"
         with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT status, attempt_count, idempotency_key FROM sync_outbox "
+                "WHERE id = ? AND status IN ('terminal_failed', 'conflict')",
+                (item_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            needs_reconcile = int(row["attempt_count"]) >= 1 or row["status"] == "conflict"
+            next_key = str(row["idempotency_key"]) if needs_reconcile else f"gw-{uuid.uuid4().hex}"
             cur = conn.execute(
                 """
                 UPDATE sync_outbox
@@ -403,10 +415,11 @@ class DurableSyncOutbox:
                     worker_owner = NULL,
                     lease_token = NULL,
                     lease_expires_at = NULL,
+                    reconcile_required = ?,
                     updated_at = ?
                 WHERE id = ? AND status IN ('terminal_failed', 'conflict')
                 """,
-                (new_key, effective_now, effective_now, item_id),
+                (next_key, effective_now, 1 if needs_reconcile else 0, effective_now, item_id),
             )
             conn.commit()
             return cur.rowcount > 0
@@ -471,8 +484,8 @@ class DurableSyncOutbox:
         new_key = f"gw-{uuid.uuid4().hex}"
         with self._lock, self._connect() as conn:
             conn.execute(
-                "UPDATE sync_outbox SET idempotency_key = ?, updated_at = ? "
-                "WHERE id = ? AND worker_owner = ? AND lease_token = ?",
+                "UPDATE sync_outbox SET idempotency_key = ?, reconcile_required = 0, "
+                "updated_at = ? WHERE id = ? AND worker_owner = ? AND lease_token = ?",
                 (new_key, now, item.id, self.worker_id, item.lease_token),
             )
             row = conn.execute("SELECT * FROM sync_outbox WHERE id = ?", (item.id,)).fetchone()
@@ -637,9 +650,13 @@ class DurableSyncOutbox:
                 rev = self.get_resource_revision(item.resource_type, item.resource_id)
                 url = f"{cloud_url}/api/sync/{item.resource_type}/{item.resource_id}"
 
-                # R01: Beyond replay safety horizon or after clock rollback, reconcile via GET
-                if item.attempt_count >= 1 and (
-                    clock_rollback or (item_now - item.created_at) >= self.replay_safety_horizon_s
+                # R01: Beyond replay horizon, clock rollback, or terminal retry -> GET first
+                if item.reconcile_required or (
+                    item.attempt_count >= 1
+                    and (
+                        clock_rollback
+                        or (item_now - item.created_at) >= self.replay_safety_horizon_s
+                    )
                 ):
                     try:
                         rec_resp = http.get(url, headers={"Authorization": f"Bearer {token}"})
@@ -789,6 +806,7 @@ class DurableSyncOutbox:
             lease_expires_at=(
                 float(row["lease_expires_at"]) if row["lease_expires_at"] is not None else None
             ),
+            reconcile_required=bool(row["reconcile_required"]),
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
         )
