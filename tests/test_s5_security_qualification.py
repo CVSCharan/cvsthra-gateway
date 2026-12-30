@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -481,3 +482,167 @@ console.log(JSON.stringify({{ ready: true, tokenA }}));
             check=False,
         )
         pg_tmp.cleanup()
+
+
+def test_legacy_sqlite_schema_migrates_reconcile_required_safely(tmp_path: Path) -> None:
+    """Legacy pre-S3/S5 sync_outbox tables migrate idempotently without losing rows."""
+    db_path = tmp_path / "legacy-outbox.db"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE sync_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                resource_type TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                envelope_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at REAL NOT NULL DEFAULT 0.0,
+                last_error TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            INSERT INTO sync_outbox (
+                resource_type, resource_id, operation, idempotency_key,
+                envelope_json, status, attempt_count, next_attempt_at,
+                last_error, created_at, updated_at
+            ) VALUES (
+                'project', 'p-legacy', 'PUT', 'idem-legacy-1',
+                '{"schema_version":"1.0","resource_type":"project"}',
+                'pending', 0, 0.0, NULL, 100.0, 100.0
+            );
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Repeated startup must migrate cleanly and preserve existing rows
+    outbox1 = DurableSyncOutbox(db_path)
+    outbox2 = DurableSyncOutbox(db_path)
+
+    with outbox2._connect() as check_conn:
+        cols = {
+            row["name"] for row in check_conn.execute("PRAGMA table_info(sync_outbox)").fetchall()
+        }
+    for expected_col in (
+        "cloud_device_id",
+        "installation_id",
+        "worker_owner",
+        "lease_token",
+        "lease_expires_at",
+        "reconcile_required",
+    ):
+        assert expected_col in cols
+
+    pending = outbox1.list_items(status="pending")
+    assert len(pending) == 1
+    assert pending[0].resource_id == "p-legacy"
+    assert pending[0].idempotency_key == "idem-legacy-1"
+    assert pending[0].reconcile_required is False
+
+
+def test_retry_terminal_get_failure_and_ambiguous_404_preserve_safety(tmp_path: Path) -> None:
+    """retry_terminal() never blindly replays PUT when GET fails or returns ambiguous 404."""
+    gw_dir, vault, _ = _linked_dir(tmp_path)
+    outbox = DurableSyncOutbox(gw_dir / "outbox.db")
+
+    # Case 1: GET transport failure (ConnectError) keeps pending + reconcile_required + same key
+    item_err = outbox.enqueue(
+        resource_type="project",
+        resource_id="p-get-err",
+        operation="PUT",
+        raw_domain_input={"id": "p-get-err", "name": "Err"},
+        idempotency_key="idem-get-err",
+        now=100.0,
+    )
+    with outbox._connect() as conn:
+        conn.execute(
+            "UPDATE sync_outbox SET status = 'terminal_failed', attempt_count = 1 WHERE id = ?",
+            (item_err.id,),
+        )
+        conn.commit()
+    assert outbox.retry_terminal(item_err.id, now=101.0) is True
+
+    methods_seen: list[str] = []
+
+    def err_handler(request: httpx.Request) -> httpx.Response:
+        methods_seen.append(request.method)
+        raise httpx.ConnectError("cloud unreachable", request=request)
+
+    summary_err = outbox.flush_once(
+        data_dir=gw_dir,
+        vault=vault,
+        client=httpx.Client(transport=httpx.MockTransport(err_handler)),
+        now=102.0,
+    )
+    assert summary_err["retried"] == 1
+    assert methods_seen == ["GET"]
+    after_err = outbox.list_items()[0]
+    assert after_err.status == "pending"
+    assert after_err.reconcile_required is True
+    assert after_err.idempotency_key == "idem-get-err"
+
+    # Case 2: GET 503 marks conflict without blind PUT
+    methods_503: list[str] = []
+
+    def handler_503(request: httpx.Request) -> httpx.Response:
+        methods_503.append(request.method)
+        return httpx.Response(503, json={"error": "unavailable"})
+
+    summary_503 = outbox.flush_once(
+        data_dir=gw_dir,
+        vault=vault,
+        client=httpx.Client(transport=httpx.MockTransport(handler_503)),
+        now=200.0,
+    )
+    assert summary_503["conflicts"] == 1
+    assert methods_503 == ["GET"]
+    after_503 = [i for i in outbox.list_items() if i.id == item_err.id][0]
+    assert after_503.status == "conflict"
+    assert after_503.last_error == "reconcile_http_503"
+    assert after_503.idempotency_key == "idem-get-err"
+
+    # Case 3: Ambiguous GET 404 when rev > 0 marks conflict (reconcile_http_404) without PUT
+    item_404 = outbox.enqueue(
+        resource_type="project",
+        resource_id="p-get-404",
+        operation="PUT",
+        raw_domain_input={"id": "p-get-404", "name": "Ambiguous"},
+        idempotency_key="idem-get-404",
+        now=201.0,
+    )
+    with outbox._connect() as conn:
+        conn.execute(
+            "UPDATE sync_outbox SET status = 'terminal_failed', attempt_count = 1 WHERE id = ?",
+            (item_404.id,),
+        )
+        conn.execute(
+            "INSERT INTO sync_resource_state "
+            "(resource_type, resource_id, last_synced_revision, updated_at) "
+            "VALUES ('project', 'p-get-404', 2, 200.0)"
+        )
+        conn.commit()
+    assert outbox.retry_terminal(item_404.id, now=202.0) is True
+
+    methods_404: list[str] = []
+
+    def handler_404(request: httpx.Request) -> httpx.Response:
+        methods_404.append(request.method)
+        return httpx.Response(404, json={"error": "not_found"})
+
+    summary_404 = outbox.flush_once(
+        data_dir=gw_dir,
+        vault=vault,
+        client=httpx.Client(transport=httpx.MockTransport(handler_404)),
+        now=203.0,
+    )
+    assert summary_404["conflicts"] == 1
+    assert methods_404 == ["GET"]
+    after_404 = [i for i in outbox.list_items() if i.id == item_404.id][0]
+    assert after_404.status == "conflict"
+    assert after_404.last_error == "reconcile_http_404"
+    assert after_404.idempotency_key == "idem-get-404"
