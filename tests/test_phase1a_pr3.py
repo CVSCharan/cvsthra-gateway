@@ -962,9 +962,9 @@ def test_schema_v3_unknown_cost_survives_expiry_restart_and_reconciles_idempoten
     assert db.get_schema_version(db_path) == 2
     monkeypatch.undo()
 
-    # Successful upgrade to v3
+    # Successful upgrade to current schema version
     db.init_db(db_path)
-    assert db.get_schema_version(db_path) == 3
+    assert db.get_schema_version(db_path) == db.CURRENT_SCHEMA_VERSION
 
     # Create an active stale reservation (undispatched) and an unknown_cost stale reservation
     active_stale = db.reserve_budget(db_path, amount_usd=0.25, soft_alert_usd=0.8, hard_cap_usd=1.0)

@@ -9,6 +9,7 @@ import socket
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -646,3 +647,75 @@ def test_retry_terminal_get_failure_and_ambiguous_404_preserve_safety(tmp_path: 
     assert after_404.status == "conflict"
     assert after_404.last_error == "reconcile_http_404"
     assert after_404.idempotency_key == "idem-get-404"
+
+
+def test_concurrent_retry_terminal_and_flush_once_safety(tmp_path: Path) -> None:
+    """Concurrent retry_terminal() + competing flush_once() workers never double-deliver."""
+    gw_dir, vault, _ = _linked_dir(tmp_path)
+    outbox_a = DurableSyncOutbox(gw_dir / "outbox.db", worker_id="worker-a")
+    outbox_b = DurableSyncOutbox(gw_dir / "outbox.db", worker_id="worker-b")
+
+    item_ids: list[int] = []
+    for idx in range(6):
+        item = outbox_a.enqueue(
+            resource_type="project",
+            resource_id=f"p-conc-{idx}",
+            operation="PUT",
+            raw_domain_input={"id": f"p-conc-{idx}", "name": f"Conc {idx}"},
+            idempotency_key=f"idem-conc-{idx}",
+            now=100.0 + idx,
+        )
+        item_ids.append(item.id)
+
+    with outbox_a._connect() as conn:
+        conn.execute("UPDATE sync_outbox SET status = 'terminal_failed', attempt_count = 1")
+        conn.commit()
+
+    lock = threading.Lock()
+    put_resources: list[str] = []
+    errors: list[Exception] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(404, json={"error": "not_found"})
+        if request.method == "PUT":
+            res_id = request.url.path.rsplit("/", 1)[-1]
+            with lock:
+                put_resources.append(res_id)
+            return httpx.Response(200, json={"revision": 1, "deleted_at": None})
+        return httpx.Response(405)
+
+    client_a = httpx.Client(transport=httpx.MockTransport(handler))
+    client_b = httpx.Client(transport=httpx.MockTransport(handler))
+
+    def retry_worker() -> None:
+        try:
+            for item_id in item_ids:
+                outbox_a.retry_terminal(item_id, now=200.0)
+        except Exception as exc:
+            errors.append(exc)
+
+    def flush_worker(ob: DurableSyncOutbox, cl: httpx.Client) -> None:
+        try:
+            for step in range(4):
+                ob.flush_once(data_dir=gw_dir, vault=vault, client=cl, now=205.0 + step)
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=retry_worker),
+        threading.Thread(target=flush_worker, args=(outbox_a, client_a)),
+        threading.Thread(target=flush_worker, args=(outbox_b, client_b)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10.0)
+
+    assert not errors
+    # Final catch-up flush for any items retried after earlier flush loops
+    outbox_a.flush_once(data_dir=gw_dir, vault=vault, client=client_a, now=220.0)
+    items = outbox_a.list_items()
+    assert len(items) == 6
+    assert all(i.status == "delivered" for i in items)
+    assert sorted(put_resources) == [f"p-conc-{idx}" for idx in range(6)]
