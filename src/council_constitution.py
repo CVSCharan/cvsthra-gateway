@@ -148,6 +148,13 @@ def load_constitution(db_path: Path, version: Optional[int] = None) -> Optional[
     """Load a constitution version from the ledger."""
     conn = sqlite3.connect(str(db_path))
     try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS constitution_ledger "
+            "(version INTEGER PRIMARY KEY, created_by TEXT NOT NULL, "
+            "created_at TEXT NOT NULL, sha256_hash TEXT NOT NULL, "
+            "parent_version INTEGER, changes_summary TEXT, "
+            "payload TEXT NOT NULL DEFAULT '{}', recorded_at TEXT)"
+        )
         if version is not None:
             row = conn.execute(
                 "SELECT version, created_by, created_at, sha256_hash, parent_version, changes_summary, payload "
