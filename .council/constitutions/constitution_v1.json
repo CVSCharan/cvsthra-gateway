@@ -1,0 +1,11 @@
+{
+  "changes_summary": "v1",
+  "created_at": "2027-01-01T21:49:54.205015+00:00",
+  "created_by": "owner",
+  "parent_version": 0,
+  "payload": {
+    "add": "x"
+  },
+  "sha256_hash": "eeb8fd7d365a4f1c02edccf12f5dbb706542ca92f650f04175a219af0001ea53",
+  "version": 1
+}

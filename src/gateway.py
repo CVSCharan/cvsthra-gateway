@@ -2534,3 +2534,194 @@ async def openai_responses(request: Request) -> Any:
         ),
         headers=dict(resp.headers),
     )
+
+###############################################################################
+# Council Governance API Endpoints
+###############################################################################
+
+@app.post(
+    "/api/constitution",
+    response_model=schemas.ConstitutionRecordResponse,
+    dependencies=[Depends(_verify_auth)],
+)
+async def api_create_constitution(request: Request) -> dict[str, Any]:
+    """Create a new constitution version (owner-only)."""
+    raw_body = await _read_json_body(request)
+    rec = council_constitution.create_constitution(
+        db_path=settings.db_path,
+        created_by=request.headers.get("x-cvsthra-principal", "unknown"),
+        changes_summary=raw_body.get("changes_summary", ""),
+        payload=raw_body.get("payload", {}),
+        version=raw_body.get("version"),
+    )
+    return {"constitution": rec.to_dict()}
+
+
+@app.get(
+    "/api/constitution",
+    response_model=schemas.ConstitutionRecordResponse,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_load_constitution(
+    db_path_param: str = None,
+    version: int = None,
+) -> dict[str, Any]:
+    """Load a constitution version."""
+    target_db = Path(db_path_param) if db_path_param else settings.db_path
+    rec = council_constitution.load_constitution(target_db, version=version)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Constitution not found")
+    return {"constitution": rec.to_dict()}
+
+
+@app.get(
+    "/api/constitution/history",
+    response_model=list,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_constitution_history() -> dict[str, Any]:
+    """Get full constitution history."""
+    history = council_constitution.get_constitution_history(settings.db_path)
+    return {"history": [h.to_dict() for h in history]}
+
+
+@app.post(
+    "/api/permission-profile",
+    response_model=schemas.ConstitutionRecordResponse,
+    dependencies=[Depends(_verify_auth)],
+)
+async def api_create_permission_profile(request: Request) -> dict[str, Any]:
+    """Create a new permission profile."""
+    raw_body = await _read_json_body(request)
+    profile = council_permissions.create_permission_profile(
+        db_path=settings.db_path,
+        agent_id=raw_body.get("agent_id", "unknown"),
+        created_by=request.headers.get("x-cvsthra-principal", "unknown"),
+        allowed_tools=raw_body.get("allowed_tools"),
+        denied_tools=raw_body.get("denied_tools"),
+        allowed_models=raw_body.get("allowed_models"),
+        denied_models=raw_body.get("denied_models"),
+        allowed_providers=raw_body.get("allowed_providers"),
+        denied_providers=raw_body.get("denied_providers"),
+        allowed_actions=raw_body.get("allowed_actions"),
+        denied_actions=raw_body.get("denied_actions"),
+        max_budget_usd=raw_body.get("max_budget_usd"),
+        max_runtime_seconds=raw_body.get("max_runtime_seconds"),
+        parent_profile=raw_body.get("parent_profile"),
+        description=raw_body.get("description", ""),
+    )
+    return {"profile": profile.to_dict()}
+
+
+@app.get(
+    "/api/permission-profile",
+    response_model=schemas.ConstitutionRecordResponse,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_load_permission_profile(agent_id: str) -> dict[str, Any]:
+    """Load a permission profile by agent_id."""
+    profile = council_permissions.load_permission_profile(settings.db_path, agent_id=agent_id)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Permission profile not found")
+    return {"profile": profile.to_dict()}
+
+
+@app.get(
+    "/api/permission-profile/effective",
+    response_model=schemas.EffectivePermissionProfileResponse,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_effective_permissions(agent_id: str) -> dict[str, Any]:
+    """Get effective permissions with inheritance for an agent."""
+    eff = council_permissions.effective_permissions(settings.db_path, agent_id=agent_id)
+    return {
+        "profile": eff.to_dict(),
+        "deny_by_default": council_permissions.DENY_BY_DEFAULT,
+    }
+
+
+@app.post(
+    "/api/interrupt",
+    response_model=schemas.InterruptRequest,
+    dependencies=[Depends(_verify_auth)],
+)
+async def api_record_interrupt(request: Request) -> dict[str, Any]:
+    """Record an interrupt request."""
+    raw_body = await _read_json_body(request)
+    ir = council_interrupt_redirect.record_interrupt_request(
+        db_path=settings.db_path,
+        request_id=raw_body.get("request_id", f"req-{uuid.uuid4().hex[:8]}"),
+        task_id=raw_body.get("task_id", "unknown"),
+        run_id=raw_body.get("run_id", "unknown"),
+        requested_by=request.headers.get("x-cvsthra-principal", "unknown"),
+        reason=raw_body.get("reason", ""),
+    )
+    return {"interrupt_request": ir._asdict()}
+
+
+@app.post(
+    "/api/interrupt/confirm",
+    response_model=dict,
+    dependencies=[Depends(_verify_auth)],
+)
+async def api_confirm_interrupt(request: Request) -> dict[str, Any]:
+    """Confirm an interrupt request."""
+    raw_body = await _read_json_body(request)
+    result = council_interrupt_redirect.confirm_interrupt(
+        db_path=settings.db_path,
+        request_id=raw_body.get("request_id"),
+        confirmed_by=request.headers.get("x-cvsthra-principal", "unknown"),
+    )
+    return {"confirmed": result}
+
+
+@app.get(
+    "/api/interrupt/confirmed/{request_id}",
+    response_model=dict,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_is_interrupt_confirmed(request_id: str) -> dict[str, Any]:
+    """Check if an interrupt is confirmed."""
+    confirmed = council_interrupt_redirect.is_interrupt_confirmed(settings.db_path, request_id=request_id)
+    requested = council_interrupt_redirect.is_interrupt_requested(settings.db_path, request_id=request_id)
+    return {"confirmed": confirmed, "requested": requested}
+
+
+@app.post(
+    "/api/redirect",
+    response_model=schemas.RedirectRecord,
+    dependencies=[Depends(_verify_auth)],
+)
+async def api_record_redirect(request: Request) -> dict[str, Any]:
+    """Record a redirect."""
+    raw_body = await _read_json_body(request)
+    rr = council_interrupt_redirect.record_redirect(
+        db_path=settings.db_path,
+        redirect_id=raw_body.get("redirect_id", f"redir-{uuid.uuid4().hex[:8]}"),
+        from_task_id=raw_body.get("from_task_id", "unknown"),
+        to_agent_id=raw_body.get("to_agent_id", "unknown"),
+        to_model=raw_body.get("to_model", "unknown"),
+        reason=raw_body.get("reason", ""),
+        approved_by=request.headers.get("x-cvsthra-principal", "unknown"),
+    )
+    return {"redirect": rr.to_dict()}
+
+
+@app.get(
+    "/api/redirect/can/{to_agent_id}",
+    response_model=dict,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_can_redirect(
+    agent_id: str,
+    to_agent_id: str,
+    allowed_providers: str = None,
+) -> dict[str, Any]:
+    """Check if a redirect is allowed for an agent."""
+    result = council_interrupt_redirect.can_redirect(
+        db_path=settings.db_path,
+        agent_id=agent_id,
+        to_agent_id=to_agent_id,
+        allowed_providers=allowed_providers.split(",") if allowed_providers else None,
+    )
+    return {"can_redirect": result}
