@@ -240,7 +240,13 @@ def _is_valid_gateway_key(token: str) -> bool:
 
 def _is_valid_agent_key(token: str) -> bool:
     agent_key = (getattr(settings, "agent_api_key", "") or "").strip()
-    return bool(agent_key) and hmac.compare_digest(token, agent_key)
+    if not agent_key or agent_key == DEFAULT_GATEWAY_API_KEY:
+        return False
+    # RR-01: Reject identical owner and agent credentials (fail closed).
+    owner_key = (getattr(settings, "gateway_api_key", "") or "").strip()
+    if owner_key and hmac.compare_digest(agent_key, owner_key):
+        return False
+    return hmac.compare_digest(token, agent_key)
 
 
 class _PrincipalContext(NamedTuple):
@@ -258,7 +264,8 @@ def _authenticate_principal(
     if _is_valid_gateway_key(token):
         return _PrincipalContext(principal_id="owner", role="owner")
     if _is_valid_agent_key(token):
-        return _PrincipalContext(principal_id="agent", role="agent")
+        agent_id = (getattr(settings, "agent_api_key_identity", "agent") or "agent").strip()
+        return _PrincipalContext(principal_id=agent_id or "agent", role="agent")
     raise HTTPException(status_code=401, detail="Invalid gateway API key")
 
 
@@ -962,24 +969,38 @@ async def api_run_benchmark(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
-@app.get("/api/runtime/tasks", dependencies=[Depends(_verify_auth)])
+@app.get("/api/runtime/tasks")
 def api_list_runtime_tasks(
     status: agent_runtime.TaskStatus | None = None,
     limit: int = 50,
+    principal: _PrincipalContext = Depends(_authenticate_principal),
 ) -> dict[str, Any]:
-    """List local AgentTask records."""
+    """List local AgentTask records (scoped to principal when caller is an agent)."""
     tasks = agent_runtime.list_tasks(settings.db_path, status=status, limit=limit)
+    if principal.role == "agent":
+        tasks = [t for t in tasks if t.assigned_agent == principal.principal_id]
     return {"tasks": [t.model_dump() for t in tasks]}
 
 
-@app.post("/api/runtime/tasks", dependencies=[Depends(_verify_auth)])
-async def api_create_runtime_task(request: Request) -> dict[str, Any]:
+@app.post("/api/runtime/tasks")
+async def api_create_runtime_task(
+    request: Request,
+    principal: _PrincipalContext = Depends(_authenticate_principal),
+) -> dict[str, Any]:
     """Create a local AgentTask idempotently with explicit workspace policy."""
     body = await _read_json_body(request)
     objective = str(body.get("objective") or "").strip()
     workspace_root = str(body.get("workspace_root") or "").strip()
     if not objective or not workspace_root:
         raise HTTPException(status_code=400, detail="Missing 'objective' or 'workspace_root'")
+    requested_agent = str(body.get("assigned_agent") or "local-agent")
+    if principal.role == "agent":
+        if "assigned_agent" in body and requested_agent != principal.principal_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Agent cannot create tasks for another agent identity",
+            )
+        requested_agent = principal.principal_id
     try:
         policy = agent_runtime.RuntimePolicy(
             workspace_root=workspace_root,
@@ -994,7 +1015,7 @@ async def api_create_runtime_task(request: Request) -> dict[str, Any]:
             workspace_id=str(body.get("workspace_id") or "default"),
             objective=objective,
             policy=policy,
-            assigned_agent=str(body.get("assigned_agent") or "local-agent"),
+            assigned_agent=requested_agent,
             assigned_model=str(body.get("assigned_model") or "openrouter/free"),
             idempotency_key=(
                 str(body.get("idempotency_key")) if body.get("idempotency_key") else None
@@ -1008,20 +1029,34 @@ async def api_create_runtime_task(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/api/runtime/tasks/{task_id}", dependencies=[Depends(_verify_auth)])
-def api_get_runtime_task(task_id: str) -> dict[str, Any]:
-    """Fetch a single AgentTask by ID."""
+@app.get("/api/runtime/tasks/{task_id}")
+def api_get_runtime_task(
+    task_id: str,
+    principal: _PrincipalContext = Depends(_authenticate_principal),
+) -> dict[str, Any]:
+    """Fetch a single AgentTask by ID (cross-agent access denied)."""
     task = agent_runtime.get_task(settings.db_path, task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
+    if principal.role == "agent" and task.assigned_agent != principal.principal_id:
+        raise HTTPException(status_code=403, detail="Cross-agent task access denied")
     return task.model_dump()
 
 
-@app.post("/api/runtime/tasks/{task_id}/cancel", dependencies=[Depends(_verify_auth)])
-async def api_cancel_runtime_task(task_id: str, request: Request) -> dict[str, Any]:
+@app.post("/api/runtime/tasks/{task_id}/cancel")
+async def api_cancel_runtime_task(
+    task_id: str,
+    request: Request,
+    principal: _PrincipalContext = Depends(_authenticate_principal),
+) -> dict[str, Any]:
     """Cancel an AgentTask and any owned running processes."""
     body = await _read_json_body(request)
     reason = str(body.get("reason") or "cancelled_via_api")
+    existing = agent_runtime.get_task(settings.db_path, task_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"Unknown task_id: {task_id}")
+    if principal.role == "agent" and existing.assigned_agent != principal.principal_id:
+        raise HTTPException(status_code=403, detail="Cross-agent task cancellation denied")
     try:
         task = agent_runtime.cancel_task_and_runs(settings.db_path, task_id, reason=reason)
         return task.model_dump()
@@ -1029,13 +1064,19 @@ async def api_cancel_runtime_task(task_id: str, request: Request) -> dict[str, A
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@app.get("/api/runtime/tasks/{task_id}/events", dependencies=[Depends(_verify_auth)])
+@app.get("/api/runtime/tasks/{task_id}/events")
 def api_list_runtime_events(
-    task_id: str, after_cursor: int = 0, limit: int = 100
+    task_id: str,
+    after_cursor: int = 0,
+    limit: int = 100,
+    principal: _PrincipalContext = Depends(_authenticate_principal),
 ) -> dict[str, Any]:
     """Replay bounded AgentEvent stream for task_id after cursor_id."""
-    if agent_runtime.get_task(settings.db_path, task_id) is None:
+    task = agent_runtime.get_task(settings.db_path, task_id)
+    if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
+    if principal.role == "agent" and task.assigned_agent != principal.principal_id:
+        raise HTTPException(status_code=403, detail="Cross-agent task events access denied")
     events = agent_runtime.list_task_events(
         settings.db_path, task_id, after_cursor=after_cursor, limit=limit
     )
@@ -2003,6 +2044,13 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
     payload, requested_model, is_paid, fallbacks = _resolve_payload(routed_body)
 
     agent_hdr = (request.headers.get("x-cvsthra-agent-id") or "").strip()
+    auth_hdr = request.headers.get("authorization")
+    if auth_hdr and auth_hdr.startswith("Bearer "):
+        caller = _authenticate_principal(auth_hdr)
+        if caller.role == "agent":
+            if agent_hdr and agent_hdr != caller.principal_id:
+                raise HTTPException(status_code=403, detail="Cross-agent dispatch denied")
+            agent_hdr = caller.principal_id
     if agent_hdr:
         estimated_cost = _estimate_request_cost_usd(payload)[0] if is_paid else 0.0
         try:
@@ -2656,9 +2704,14 @@ async def api_create_permission_profile(
     return {"profile": profile.to_dict()}
 
 
-@app.get("/api/permission-profile", dependencies=[Depends(_verify_auth)])
-def api_load_permission_profile(agent_id: str) -> dict[str, Any]:
-    """Load a permission profile by agent_id."""
+@app.get("/api/permission-profile")
+def api_load_permission_profile(
+    agent_id: str,
+    principal: _PrincipalContext = Depends(_authenticate_principal),
+) -> dict[str, Any]:
+    """Load a permission profile by agent_id (agents may only read their own profile)."""
+    if principal.role == "agent" and agent_id != principal.principal_id:
+        raise HTTPException(status_code=403, detail="Cross-agent permission profile access denied")
     profile = council_permissions.load_permission_profile(settings.db_path, agent_id=agent_id)
     if profile is None:
         raise HTTPException(status_code=404, detail="Permission profile not found")
@@ -2668,10 +2721,14 @@ def api_load_permission_profile(agent_id: str) -> dict[str, Any]:
 @app.get(
     "/api/permission-profile/effective",
     response_model=schemas.EffectivePermissionProfileResponse,
-    dependencies=[Depends(_verify_auth)],
 )
-def api_effective_permissions(agent_id: str) -> dict[str, Any]:
-    """Get effective permissions with inheritance for an agent."""
+def api_effective_permissions(
+    agent_id: str,
+    principal: _PrincipalContext = Depends(_authenticate_principal),
+) -> dict[str, Any]:
+    """Get effective permissions with inheritance (agents may only read their own)."""
+    if principal.role == "agent" and agent_id != principal.principal_id:
+        raise HTTPException(status_code=403, detail="Cross-agent effective permissions denied")
     eff = council_permissions.effective_permissions(settings.db_path, agent_id=agent_id)
     return {
         "profile": eff.to_dict(),
@@ -2684,12 +2741,17 @@ async def api_record_interrupt(
     request: Request,
     principal: _PrincipalContext = Depends(_authenticate_principal),
 ) -> dict[str, Any]:
-    """Record an interrupt request."""
+    """Record an interrupt request (agents may only interrupt their own tasks)."""
     raw_body = await _read_json_body(request)
+    task_id = raw_body.get("task_id", "unknown")
+    if principal.role == "agent" and task_id != "unknown":
+        task = agent_runtime.get_task(settings.db_path, task_id)
+        if task is not None and task.assigned_agent != principal.principal_id:
+            raise HTTPException(status_code=403, detail="Cross-agent interrupt denied")
     ir = council_interrupt_redirect.record_interrupt_request(
         db_path=settings.db_path,
         request_id=raw_body.get("request_id", f"req-{uuid.uuid4().hex[:8]}"),
-        task_id=raw_body.get("task_id", "unknown"),
+        task_id=task_id,
         run_id=raw_body.get("run_id", "unknown"),
         requested_by=principal.principal_id,
         reason=raw_body.get("reason", ""),
