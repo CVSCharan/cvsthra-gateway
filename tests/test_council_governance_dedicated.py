@@ -1055,7 +1055,7 @@ def test_rr03_atomic_budget_reservation_blocks_dispatch_and_preserves_unknown_ho
         db_path=db_path,
         gateway_api_key="owner-key",
         openrouter_api_key="sk-or-v1-test-key",
-        monthly_cap_usd=0.001,
+        monthly_cap_usd=0.05,
     )
     orig_settings = gateway.settings
     orig_transport = gateway.app.state.upstream_transport
@@ -1085,12 +1085,12 @@ def test_rr03_atomic_budget_reservation_blocks_dispatch_and_preserves_unknown_ho
             prompt_tokens=10,
             completion_tokens=10,
             cached_tokens=0,
-            cost_usd=0.001,
+            cost_usd=0.05,
             latency_ms=10,
             status=200,
             fallback_used=False,
-            soft_alert_usd=0.0005,
-            hard_cap_usd=0.001,
+            soft_alert_usd=0.025,
+            hard_cap_usd=0.05,
         )
         r2 = client.post(
             "/v1/chat/completions",
