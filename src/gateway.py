@@ -2002,6 +2002,19 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
 
     payload, requested_model, is_paid, fallbacks = _resolve_payload(routed_body)
 
+    agent_hdr = (request.headers.get("x-cvsthra-agent-id") or "").strip()
+    if agent_hdr:
+        estimated_cost = _estimate_request_cost_usd(payload)[0] if is_paid else 0.0
+        try:
+            agent_runtime.enforce_council_policy_for_task(
+                settings.db_path,
+                agent_id=agent_hdr,
+                model=str(payload.get("model") or requested_model),
+                budget_limit_usd=estimated_cost,
+            )
+        except agent_runtime.RuntimeSecurityError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     if not is_paid and routed_body.get("tools"):
         raise HTTPException(
             status_code=400,
@@ -2171,17 +2184,6 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
     )
     if is_paid:
         estimated, pricing_known = _estimate_request_cost_usd(payload)
-        agent_hdr = (request.headers.get("x-cvsthra-agent-id") or "").strip()
-        if agent_hdr:
-            try:
-                agent_runtime.enforce_council_policy_for_task(
-                    settings.db_path,
-                    agent_id=agent_hdr,
-                    model=str(payload.get("model") or requested_model),
-                    budget_limit_usd=estimated,
-                )
-            except agent_runtime.RuntimeSecurityError as exc:
-                raise HTTPException(status_code=403, detail=str(exc)) from exc
         if strict_budget and not pricing_known:
             raise HTTPException(
                 status_code=400,
