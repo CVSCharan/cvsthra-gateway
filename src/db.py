@@ -154,7 +154,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 
 _V2_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS provider_accounts (
@@ -497,6 +497,94 @@ def _apply_v6_schema(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 6")
 
 
+def _apply_v7_schema(conn: sqlite3.Connection) -> None:
+    """Apply additive Schema v7 tables for Phase 2A-01 runtime reliability & admission."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS quota_reservations (
+            reservation_id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            task_id TEXT,
+            run_id TEXT,
+            estimated_units REAL NOT NULL CHECK (estimated_units >= 0),
+            status TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            reconciled_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_quota_reservations_account_status "
+        "ON quota_reservations(account_id, status, expires_at)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_step_checkpoints (
+            checkpoint_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            step_index INTEGER NOT NULL,
+            step_key TEXT NOT NULL,
+            status TEXT NOT NULL,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            lease_token TEXT NOT NULL,
+            policy_version INTEGER,
+            external_ref TEXT,
+            result_json TEXT,
+            updated_at TEXT NOT NULL,
+            UNIQUE(task_id, step_key)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_step_checkpoints_task_run "
+        "ON agent_step_checkpoints(task_id, run_id, step_index)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS external_op_reconciliations (
+            op_id TEXT PRIMARY KEY,
+            task_id TEXT,
+            run_id TEXT,
+            op_type TEXT NOT NULL,
+            target_ref TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            remote_state_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_external_op_reconciliations_idem "
+        "ON external_op_reconciliations(op_type, idempotency_key)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS reliability_events (
+            event_id TEXT PRIMARY KEY,
+            event_type TEXT NOT NULL,
+            account_id TEXT,
+            task_id TEXT,
+            run_id TEXT,
+            classification TEXT,
+            outcome TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            latency_ms REAL,
+            cost_usd REAL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_reliability_events_type_created "
+        "ON reliability_events(event_type, created_at)"
+    )
+    conn.execute("PRAGMA user_version = 7")
+
+
 def init_db(db_path: Path) -> None:
     """Read schema version before mutation, reject newer DBs, and apply migrations atomically."""
     with _DB_INIT_LOCK:
@@ -525,6 +613,8 @@ def init_db(db_path: Path) -> None:
                     _apply_v5_schema(conn)
                 if version < 6:
                     _apply_v6_schema(conn)
+                if version < 7:
+                    _apply_v7_schema(conn)
                 conn.execute(
                     """
                     INSERT INTO schema_migration_audit

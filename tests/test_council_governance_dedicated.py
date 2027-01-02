@@ -807,12 +807,12 @@ def test_schema_v6_historical_migration_matrix(tmp_path: Path, from_version: int
         conn.commit()
 
     db.init_db(db_path)
-    assert db.get_schema_version(db_path) == 6
-    assert db.CURRENT_SCHEMA_VERSION == 6
+    assert db.get_schema_version(db_path) == db.CURRENT_SCHEMA_VERSION
+    assert db.CURRENT_SCHEMA_VERSION >= 6
 
     # Idempotent repeated initialization
     db.init_db(db_path)
-    assert db.get_schema_version(db_path) == 6
+    assert db.get_schema_version(db_path) == db.CURRENT_SCHEMA_VERSION
 
     with db.get_connection(db_path) as conn:
         tables = {
@@ -843,16 +843,16 @@ def test_schema_v6_historical_migration_matrix(tmp_path: Path, from_version: int
             "ORDER BY id DESC LIMIT 1"
         ).fetchone()
         assert audit_row is not None
-        assert tuple(audit_row) == (from_version, 6, 1)
+        assert tuple(audit_row) == (from_version, db.CURRENT_SCHEMA_VERSION, 1)
 
 
 def test_schema_v6_fresh_and_rollback_on_failure(tmp_path: Path) -> None:
     """Fresh v6 initialization and rollback safety when a migration step fails."""
     fresh_db = tmp_path / "fresh-v6.db"
     db.init_db(fresh_db)
-    assert db.get_schema_version(fresh_db) == 6
+    assert db.get_schema_version(fresh_db) == db.CURRENT_SCHEMA_VERSION
     db.init_db(fresh_db)
-    assert db.get_schema_version(fresh_db) == 6
+    assert db.get_schema_version(fresh_db) == db.CURRENT_SCHEMA_VERSION
 
     # Simulate partial failure during migration from v5 -> v6
     fail_db = tmp_path / "fail-v5.db"
@@ -879,7 +879,7 @@ def test_schema_v6_fresh_and_rollback_on_failure(tmp_path: Path) -> None:
         db._apply_v6_schema = orig_v6  # type: ignore[assignment]
 
     db.init_db(fail_db)
-    assert db.get_schema_version(fail_db) == 6
+    assert db.get_schema_version(fail_db) == db.CURRENT_SCHEMA_VERSION
 
 
 # ============================================================================
