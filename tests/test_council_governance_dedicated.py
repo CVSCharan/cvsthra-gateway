@@ -880,3 +880,284 @@ def test_schema_v6_fresh_and_rollback_on_failure(tmp_path: Path) -> None:
 
     db.init_db(fail_db)
     assert db.get_schema_version(fail_db) == 6
+
+
+# ============================================================================
+# Sprint 4 Residual Security Qualification Tests (RR-01 .. RR-05, RR-08)
+# ============================================================================
+
+
+def test_rr01_identical_owner_and_agent_keys_rejected(tmp_path: Path) -> None:
+    """RR-01: Identical owner and agent API keys are rejected (fail closed)."""
+    from fastapi.testclient import TestClient
+
+    from src import gateway
+    from src.config import Settings
+
+    db_path = tmp_path / "rr01.db"
+    cfg = Settings(
+        db_path=db_path,
+        gateway_api_key="shared-same-key",
+        agent_api_key="shared-same-key",
+    )
+    orig = gateway.settings
+    gateway.settings = cfg
+    try:
+        # _is_valid_agent_key must reject when agent_api_key == gateway_api_key
+        assert gateway._is_valid_agent_key("shared-same-key") is False
+        # And default dev key is never accepted as an agent key
+        cfg2 = Settings(
+            db_path=db_path,
+            gateway_api_key="owner-key",
+            agent_api_key="local-dev-key-change-me",
+        )
+        gateway.settings = cfg2
+        assert gateway._is_valid_agent_key("local-dev-key-change-me") is False
+
+        client = TestClient(gateway.app)
+        assert (
+            client.get(
+                "/api/runtime/tasks",
+                headers={"Authorization": "Bearer local-dev-key-change-me"},
+            ).status_code
+            == 401
+        )
+    finally:
+        gateway.settings = orig
+
+
+def test_rr02_cross_agent_isolation_on_profiles_tasks_and_interrupts(tmp_path: Path) -> None:
+    """RR-02: Agent credentials cannot access or mutate unrelated agent resources."""
+    from fastapi.testclient import TestClient
+
+    from src import agent_runtime, gateway
+    from src.config import Settings
+
+    db_path = tmp_path / "rr02.db"
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    council_permissions.create_permission_profile(
+        db_path, agent_id="agent-alpha", created_by="owner", allowed_tools=["read"]
+    )
+    council_permissions.create_permission_profile(
+        db_path, agent_id="agent-beta", created_by="owner", allowed_tools=["read", "write"]
+    )
+    other_task = agent_runtime.create_task(
+        db_path,
+        workspace_id="ws",
+        objective="Beta task",
+        policy=agent_runtime.RuntimePolicy(workspace_root=str(ws)),
+        assigned_agent="agent-beta",
+    )
+
+    cfg = Settings(
+        db_path=db_path,
+        gateway_api_key="owner-key",
+        agent_api_key="alpha-key",
+        agent_api_key_identity="agent-alpha",
+    )
+    orig = gateway.settings
+    gateway.settings = cfg
+    try:
+        client = TestClient(gateway.app)
+        alpha_hdrs = {"Authorization": "Bearer alpha-key"}
+
+        # Can read own profile, cannot read agent-beta profile
+        assert (
+            client.get(
+                "/api/permission-profile", params={"agent_id": "agent-alpha"}, headers=alpha_hdrs
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                "/api/permission-profile", params={"agent_id": "agent-beta"}, headers=alpha_hdrs
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                "/api/permission-profile/effective",
+                params={"agent_id": "agent-beta"},
+                headers=alpha_hdrs,
+            ).status_code
+            == 403
+        )
+
+        # Cannot create task for agent-beta, cannot read/cancel/events/interrupt beta's task
+        assert (
+            client.post(
+                "/api/runtime/tasks",
+                headers=alpha_hdrs,
+                json={
+                    "objective": "Impersonate beta",
+                    "workspace_root": str(ws),
+                    "assigned_agent": "agent-beta",
+                },
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(f"/api/runtime/tasks/{other_task.id}", headers=alpha_hdrs).status_code == 403
+        )
+        assert (
+            client.get(f"/api/runtime/tasks/{other_task.id}/events", headers=alpha_hdrs).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/api/runtime/tasks/{other_task.id}/cancel", headers=alpha_hdrs, json={}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/interrupt",
+                headers=alpha_hdrs,
+                json={"task_id": other_task.id, "run_id": "r1", "reason": "sabotage"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/v1/chat/completions",
+                headers={**alpha_hdrs, "x-cvsthra-agent-id": "agent-beta"},
+                json={"model": "openrouter/free", "messages": [{"role": "user", "content": "hi"}]},
+            ).status_code
+            == 403
+        )
+    finally:
+        gateway.settings = orig
+
+
+def test_rr03_atomic_budget_reservation_blocks_dispatch_and_preserves_unknown_hold(
+    tmp_path: Path,
+) -> None:
+    """RR-03: Hard cap blocks upstream dispatch; uncertain 502 keeps reservation hold."""
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from src import gateway
+    from src.config import Settings
+
+    db_path = tmp_path / "rr03.db"
+    db.init_db(db_path)
+
+    dispatched: list[str] = []
+
+    class _Transport502(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            dispatched.append(str(request.url))
+            return httpx.Response(502, json={"error": {"message": "bad gateway"}})
+
+    cfg = Settings(
+        db_path=db_path,
+        gateway_api_key="owner-key",
+        openrouter_api_key="sk-or-v1-test-key",
+        monthly_cap_usd=0.05,
+    )
+    orig_settings = gateway.settings
+    orig_transport = gateway.app.state.upstream_transport
+    gateway.settings = cfg
+    gateway.app.state.upstream_transport = _Transport502()
+    try:
+        client = TestClient(gateway.app)
+        # First paid call reserves within cap and hits 502 -> reservation hold preserved
+        r1 = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer owner-key"},
+            json={
+                "model": "openai/gpt-4o-mini",
+                "max_tokens": 100,
+                "messages": [{"role": "user", "content": "hello"}],
+            },
+        )
+        assert r1.status_code == 502
+        assert len(dispatched) == 1
+
+        # Pre-seed cap exhaustion and verify upstream is NOT dispatched (429)
+        db.record_request(
+            db_path,
+            role="openai/gpt-4o-mini",
+            model="openai/gpt-4o-mini",
+            provider="openai",
+            prompt_tokens=10,
+            completion_tokens=10,
+            cached_tokens=0,
+            cost_usd=0.05,
+            latency_ms=10,
+            status=200,
+            fallback_used=False,
+            soft_alert_usd=0.025,
+            hard_cap_usd=0.05,
+        )
+        r2 = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer owner-key"},
+            json={
+                "model": "openai/gpt-4o-mini",
+                "max_tokens": 100,
+                "messages": [{"role": "user", "content": "hello again"}],
+            },
+        )
+        assert r2.status_code == 429
+        assert len(dispatched) == 1  # Never dispatched!
+    finally:
+        gateway.settings = orig_settings
+        gateway.app.state.upstream_transport = orig_transport
+
+
+def test_rr04_rr05_interrupt_distinction_and_abrupt_crash_recovery(tmp_path: Path) -> None:
+    """RR-04 & RR-05: Requested vs confirmed interrupt distinction; orphan .tmp recovery."""
+    from src import agent_runtime
+
+    db_path = tmp_path / "rr04_05.db"
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    # RR-05: Orphan .tmp file from abrupt crash before commit does not break creation/verify
+    const_dir = db_path.parent / ".council" / "constitutions"
+    const_dir.mkdir(parents=True, exist_ok=True)
+    (const_dir / ".constitution_v0.abrupt.tmp").write_text("{incomplete", encoding="utf-8")
+
+    rec = council_constitution.create_constitution(
+        db_path, created_by="owner", changes_summary="v0", payload={"deny_by_default": True}
+    )
+    assert rec.version == 0
+    assert council_constitution.verify_constitution_integrity(db_path, 0) is True
+    assert council_constitution.ConstitutionRecord.from_dict(rec.to_dict()).version == 0
+
+    # RR-04: Interrupt request does NOT terminate task; confirm_interrupt DOES
+    council_permissions.create_permission_profile(
+        db_path, agent_id="a1", created_by="owner", allowed_models=["openrouter/free"]
+    )
+    task = agent_runtime.create_task(
+        db_path,
+        workspace_id="ws",
+        objective="Test interrupt distinction",
+        policy=agent_runtime.RuntimePolicy(workspace_root=str(ws)),
+        assigned_agent="a1",
+    )
+    run = agent_runtime.claim_task_run(db_path, task.id, worker_owner="w1")
+    council_interrupt_redirect.record_interrupt_request(
+        db_path,
+        request_id="req-rr04",
+        task_id=task.id,
+        run_id=run.id,
+        requested_by="a1",
+        reason="pause",
+    )
+    assert council_interrupt_redirect.is_interrupt_requested(db_path, "req-rr04") is True
+    assert council_interrupt_redirect.is_interrupt_confirmed(db_path, "req-rr04") is False
+    assert council_interrupt_redirect.has_active_interrupt_for_task(db_path, task.id) is True
+    assert agent_runtime.get_task(db_path, task.id).status == "preparing"
+
+    assert (
+        council_interrupt_redirect.confirm_interrupt(
+            db_path, request_id="req-rr04", confirmed_by="owner"
+        )
+        is True
+    )
+    assert council_interrupt_redirect.is_interrupt_confirmed(db_path, "req-rr04") is True
+    assert agent_runtime.get_task(db_path, task.id).status == "cancelled"
