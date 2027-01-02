@@ -24,7 +24,7 @@
 3. **Agent Guardrails:** Known-pattern outbound secret redaction (`sk-`, `ghp_`, `AKIA`, PEM blocks), hash-based repeated tool-call/diff loop detection, and per-profile token ceilings.
 4. **Developer Workspace:** Embedded `shadcn/ui` Web UI (`http://127.0.0.1:4000/`) with multi-chat, `$0` prompt optimization, isolated `.worktrees/<task>` workflows, `stdio` MCP server (`orp-gateway mcp`), and 1-command IDE auto-wiring (`orp-gateway connect`).
 5. **Model Intelligence:** Master Brain Top-5 rankings across 6 categories, live 30-minute endpoint telemetry, 2–4 model comparison, and UCB1 local outcome feedback (`orp-gateway rank`).
-6. **Optional GenAI Observability (OTel Phase 1, unreleased):** API-only OpenTelemetry — one logical non-streaming span per OpenRouter request (primary + retry) with GenAI semantic attributes, via the optional `orp-gateway[otel]` extra and `ORP_OTEL_ENABLED`; an embedder-configured SDK/exporter is required for export (see [docs/otel-phase1-spec.md](./docs/otel-phase1-spec.md)).
+6. **Optional GenAI Observability (OTel Phase 1, unreleased):** API-only OpenTelemetry — one logical non-streaming span per OpenRouter request (primary + retry) with GenAI semantic attributes, via the optional `cvsthra-gateway[otel]` extra and `ORP_OTEL_ENABLED`; an embedder-configured SDK/exporter is required for export (see [docs/otel-phase1-spec.md](./docs/otel-phase1-spec.md)).
 
 ---
 
