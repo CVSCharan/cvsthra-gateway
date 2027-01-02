@@ -1,7 +1,7 @@
 [project]
-name = "orp-gateway"
+name = "cvsthra-gateway"
 version = "0.7.2"
-description = "Local smart-routing AI gateway (OpenAI, Anthropic, Responses API) with FinOps budget caps, Loop Guard, and embedded Web UI backed by OpenRouter"
+description = "CVSTHRA Gateway — local-first, free-first smart-routing AI gateway (OpenAI, Anthropic, Responses API) with Council governance, FinOps budget caps, Loop Guard, and embedded Web UI"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -18,9 +18,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/CVSCharan/orp-gateway"
-Repository = "https://github.com/CVSCharan/orp-gateway"
-Changelog = "https://github.com/CVSCharan/orp-gateway/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/CVSCharan/cvsthra-gateway"
+Repository = "https://github.com/CVSCharan/cvsthra-gateway"
+Changelog = "https://github.com/CVSCharan/cvsthra-gateway/blob/main/CHANGELOG.md"
 
 [project.scripts]
 cvsthra = "src.cli:main"
