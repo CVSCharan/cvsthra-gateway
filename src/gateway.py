@@ -2547,9 +2547,14 @@ async def openai_responses(request: Request) -> Any:
 async def api_create_constitution(request: Request) -> dict[str, Any]:
     """Create a new constitution version (owner-only)."""
     raw_body = await _read_json_body(request)
+    # CG-01: Principal is derived from the verified Bearer token, NOT from the
+    # caller-supplied x-cvsthra-principal header (which could be spoofed).
+    principal = council_constitution._derive_principal_from_auth(
+        request.headers.get("authorization") or ""
+    )
     rec = council_constitution.create_constitution(
         db_path=settings.db_path,
-        created_by=request.headers.get("x-cvsthra-principal", "unknown"),
+        created_by=principal,
         changes_summary=raw_body.get("changes_summary", ""),
         payload=raw_body.get("payload", {}),
         version=raw_body.get("version"),
@@ -2593,10 +2598,15 @@ def api_constitution_history() -> dict[str, Any]:
 async def api_create_permission_profile(request: Request) -> dict[str, Any]:
     """Create a new permission profile."""
     raw_body = await _read_json_body(request)
+    # CG-01: Principal is derived from the verified Bearer token, NOT from the
+    # caller-supplied x-cvsthra-principal header (which could be spoofed).
+    principal = council_constitution._derive_principal_from_auth(
+        request.headers.get("authorization") or ""
+    )
     profile = council_permissions.create_permission_profile(
         db_path=settings.db_path,
         agent_id=raw_body.get("agent_id", "unknown"),
-        created_by=request.headers.get("x-cvsthra-principal", "unknown"),
+        created_by=principal,
         allowed_tools=raw_body.get("allowed_tools"),
         denied_tools=raw_body.get("denied_tools"),
         allowed_models=raw_body.get("allowed_models"),
@@ -2653,7 +2663,10 @@ async def api_record_interrupt(request: Request) -> dict[str, Any]:
         request_id=raw_body.get("request_id", f"req-{uuid.uuid4().hex[:8]}"),
         task_id=raw_body.get("task_id", "unknown"),
         run_id=raw_body.get("run_id", "unknown"),
-        requested_by=request.headers.get("x-cvsthra-principal", "unknown"),
+        # CG-01: principal derived from verified Bearer token, not caller header.
+        requested_by=council_constitution._derive_principal_from_auth(
+            request.headers.get("authorization") or ""
+        ),
         reason=raw_body.get("reason", ""),
     )
     return {"interrupt_request": ir._asdict()}
@@ -2670,7 +2683,10 @@ async def api_confirm_interrupt(request: Request) -> dict[str, Any]:
     result = council_interrupt_redirect.confirm_interrupt(
         db_path=settings.db_path,
         request_id=raw_body.get("request_id"),
-        confirmed_by=request.headers.get("x-cvsthra-principal", "unknown"),
+        # CG-01: principal derived from verified Bearer token, not caller header.
+        confirmed_by=council_constitution._derive_principal_from_auth(
+            request.headers.get("authorization") or ""
+        ),
     )
     return {"confirmed": result}
 
@@ -2702,7 +2718,10 @@ async def api_record_redirect(request: Request) -> dict[str, Any]:
         to_agent_id=raw_body.get("to_agent_id", "unknown"),
         to_model=raw_body.get("to_model", "unknown"),
         reason=raw_body.get("reason", ""),
-        approved_by=request.headers.get("x-cvsthra-principal", "unknown"),
+        # CG-01: principal derived from verified Bearer token, not caller header.
+        approved_by=council_constitution._derive_principal_from_auth(
+            request.headers.get("authorization") or ""
+        ),
     )
     return {"redirect": rr.to_dict()}
 

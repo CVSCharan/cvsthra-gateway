@@ -27,7 +27,6 @@ __all__ = [
 ]
 
 CURRENT_CONSTITUTION_VERSION = 0
-CONSTITUTIONS_DIR = Path(".council") / "constitutions"
 
 
 class ConstitutionRecord:
@@ -78,8 +77,16 @@ class ConstitutionRecord:
         return f"<ConstitutionRecord v{self.version} by {self.created_by}>"
 
 
-def _ensure_constitutions_dir() -> None:
-    CONSTITUTIONS_DIR.mkdir(parents=True, exist_ok=True)
+def _ensure_constitutions_dir(db_path: Path) -> Path:
+    """Ensure .council/constitutions directory exists.
+
+    Constitution files are store relative to the database path's parent
+    directory, giving each DB an isolated .council/constitutions/ directory.
+    Returns the absolute path to the constitutions directory.
+    """
+    db_constitutions_dir = db_path.parent / ".council" / "constitutions"
+    db_constitutions_dir.mkdir(parents=True, exist_ok=True)
+    return db_constitutions_dir
 
 
 def _compute_sha256(data: bytes) -> str:
@@ -90,15 +97,47 @@ def _compute_sha256_from_dict(d: Dict[str, Any]) -> str:
     return _compute_sha256(json.dumps(d, sort_keys=True, separators=(",", ":")).encode())
 
 
+def _derive_principal_from_auth(authorization: str) -> str:
+    """Derive the principal identity from the authenticated Bearer token.
+
+    Instead of accepting the caller-supplied x-cvsthra-principal header (which
+    could be spoofed), derive the principal from the verified authentication
+    boundary. The Bearer token is validated by _verify_auth against the
+    GATEWAY_API_KEY, so the principal identity can be safely derived from it.
+
+    In a production deployment, this would map the validated token to a user
+    identity from your identity provider. For now, we derive a deterministic
+    principal from the token itself to prevent spoofing.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        return "unknown"
+
+    token = authorization.removeprefix("Bearer ").strip()
+    # Derive a stable principal identity from the validated token.
+    # Using the first 16 chars of the SHA-256 hash of the token provides
+    # a deterministic but non-reversible identifier that is bound to the
+    # authenticated session.
+    token_hash = hashlib.sha256(token.encode()).hexdigest()[:16]
+    return f"auth:{token_hash}"
+
+
 def save_constitution(record: ConstitutionRecord, db_path: Path) -> ConstitutionRecord:
-    """Persist a constitution version to the SQLite-backed ledger."""
-    _ensure_constitutions_dir()
+    """Persist a constitution version to the SQLite-backed ledger.
+
+    The JSON constitution file is stored relative to the database path's
+    parent directory, so each DB owns an isolated .council/constitutions/ tree.
+    """
+    db_constitutions_dir = _ensure_constitutions_dir(db_path)
+    # Canonical form: hash is computed over the record WITHOUT the sha256_hash
+    # field itself, so the same canonical computation can be reproduced at
+    # verification time from the persisted JSON file.
     record_dict = record.to_dict()
+    record_dict.pop("sha256_hash", None)
     sha256_hash = _compute_sha256_from_dict(record_dict)
     record.sha256_hash = sha256_hash
     record_dict["sha256_hash"] = sha256_hash
 
-    version_file = CONSTITUTIONS_DIR / f"constitution_v{record.version}.json"
+    version_file = db_constitutions_dir / f"constitution_v{record.version}.json"
     with open(version_file, "w", encoding="utf-8") as f:
         json.dump(record_dict, f, indent=2, sort_keys=True)
 
@@ -184,15 +223,21 @@ def load_constitution(db_path: Path, version: Optional[int] = None) -> Optional[
 
 
 def verify_constitution_integrity(db_path: Path, version: Optional[int] = None) -> bool:
-    """Verify integrity: ledger hash must match the JSON file hash."""
+    """Verify integrity: ledger hash must match the JSON file hash.
+
+    Both sides hash the canonical form of the record with the embedded
+    ``sha256_hash`` field removed, so the comparison is reproducible.
+    """
     record = load_constitution(db_path, version)
     if record is None:
         return True
-    version_file = CONSTITUTIONS_DIR / f"constitution_v{record.version}.json"
+    db_constitutions_dir = db_path.parent / ".council" / "constitutions"
+    version_file = db_constitutions_dir / f"constitution_v{record.version}.json"
     if not version_file.exists():
         return False
     with open(version_file, "r", encoding="utf-8") as f:
         file_data = json.load(f)
+    file_data.pop("sha256_hash", None)
     computed_sha = _compute_sha256_from_dict(file_data)
     return computed_sha == record.sha256_hash
 
