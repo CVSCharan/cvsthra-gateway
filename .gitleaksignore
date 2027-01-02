@@ -1,0 +1,3 @@
+# PUB-01: Synthetic test-fixture API key strings in tests/test_anthropic_and_secrets.py (commit a4b0c907)
+a4b0c9079f25f8b3bdd0b01e2d3bd2852a479a15:tests/test_anthropic_and_secrets.py:generic-api-key:43
+a4b0c9079f25f8b3bdd0b01e2d3bd2852a479a15:tests/test_anthropic_and_secrets.py:generic-api-key:127
