@@ -4,16 +4,25 @@ on:
   push:
     tags:
       - "v*"
+      - "cvsthra-gateway-v*"
   workflow_dispatch:
     inputs:
       source_ref:
-        description: "Git ref or SHA to build and publish (defaults to workflow ref)"
-        required: false
-        default: ""
+        description: "Immutable 40-char commit SHA to build and verify (defaults to qualified 0.7.2 baseline)"
+        required: true
+        default: "f4b6cfbceb17833425a24b913398aa29e96594db"
+      expected_wheel_sha256:
+        description: "Independently recorded expected wheel SHA-256"
+        required: true
+        default: "4dd8c1a6aa2ae6ef8fe8e14c7877fdd629fd4e693584cd67c76fc5ea55589c39"
+      expected_sdist_sha256:
+        description: "Independently recorded expected sdist SHA-256"
+        required: true
+        default: "f098fb94c6d5c9e8b14515a25640502ccc4a250a196524f609a7be9eed127161"
       publish_to_pypi:
-        description: "Publish qualified artifacts to PyPI via OIDC Trusted Publishing"
+        description: "Explicit owner authorization to publish verified artifacts to PyPI"
         type: boolean
-        required: false
+        required: true
         default: false
 
 permissions: {}
@@ -24,6 +33,14 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Validate immutable source ref when dispatching
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if ! [[ "${{ inputs.source_ref }}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: source_ref must be a 40-char immutable commit SHA"
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         with:
@@ -59,7 +76,7 @@ jobs:
           cat dist/SHA256SUMS.txt
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: dist-artifacts
           path: dist/
@@ -67,7 +84,7 @@ jobs:
 
   publish-pypi:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_to_pypi == true)
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_to_pypi == true
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -77,29 +94,42 @@ jobs:
       contents: read
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: dist-artifacts
           path: dist/
 
-      - name: Verify artifact SHA-256 checksums
+      - name: Verify artifacts against independently approved SHA-256 manifest (REL-P02)
         working-directory: dist
-        run: sha256sum -c SHA256SUMS.txt
+        run: |
+          WHEEL_SHA=$(sha256sum *.whl | awk '{print $1}')
+          SDIST_SHA=$(sha256sum *.tar.gz | awk '{print $1}')
+          echo "Built wheel SHA-256: $WHEEL_SHA"
+          echo "Built sdist SHA-256: $SDIST_SHA"
+          if [ "$WHEEL_SHA" != "${{ inputs.expected_wheel_sha256 }}" ]; then
+            echo "ERROR: Wheel SHA-256 mismatch against approved manifest!"
+            exit 1
+          fi
+          if [ "$SDIST_SHA" != "${{ inputs.expected_sdist_sha256 }}" ]; then
+            echo "ERROR: Sdist SHA-256 mismatch against approved manifest!"
+            exit 1
+          fi
+          echo "REL-P02 manifest verification PASSED."
 
       - name: Publish to PyPI via OIDC Trusted Publishing
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
           packages-dir: dist/
 
   github-release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/cvsthra-gateway-v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: dist-artifacts
           path: dist/
@@ -109,7 +139,7 @@ jobs:
         run: sha256sum -c SHA256SUMS.txt
 
       - name: Attach wheel, sdist, and checksums to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           files: |
             dist/*.whl
