@@ -252,7 +252,7 @@ def test_runtime_legacy_migration_and_authenticated_gateway_api(tmp_path: Path) 
         conn.commit()
 
     db.init_db(db_path)
-    assert db.get_schema_version(db_path) == db.CURRENT_SCHEMA_VERSION == 5
+    assert db.get_schema_version(db_path) == db.CURRENT_SCHEMA_VERSION == 6
 
     ws = tmp_path / "api_ws"
     ws.mkdir()

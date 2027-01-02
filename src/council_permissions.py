@@ -114,7 +114,7 @@ def _init_permissions_table(conn: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )
-    """
+        """
     )
 
 
@@ -151,7 +151,7 @@ def create_permission_profile(
         parent_profile=parent_profile,
         description=description,
     )
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=15.0)
     try:
         _init_permissions_table(conn)
         now = datetime.now(timezone.utc).isoformat()
@@ -176,7 +176,7 @@ def create_permission_profile(
 
 
 def load_permission_profile(db_path: Path, agent_id: str) -> Optional[PermissionProfile]:
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=15.0)
     try:
         _init_permissions_table(conn)
         row = conn.execute(
@@ -191,7 +191,7 @@ def load_permission_profile(db_path: Path, agent_id: str) -> Optional[Permission
 
 
 def list_permission_profiles(db_path: Path) -> list[str]:
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=15.0)
     try:
         _init_permissions_table(conn)
         rows = conn.execute("SELECT agent_id FROM permission_profiles ORDER BY agent_id").fetchall()
@@ -201,7 +201,7 @@ def list_permission_profiles(db_path: Path) -> list[str]:
 
 
 def delete_permission_profile(db_path: Path, agent_id: str) -> bool:
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=15.0)
     try:
         _init_permissions_table(conn)
         cursor = conn.execute("DELETE FROM permission_profiles WHERE agent_id = ?", (agent_id,))
@@ -209,6 +209,60 @@ def delete_permission_profile(db_path: Path, agent_id: str) -> bool:
         return cursor.rowcount > 0
     finally:
         conn.close()
+
+
+def _intersect_allowlists(parent_set: Set[str], child_set: Set[str]) -> Set[str]:
+    """Restrict allowlists on inheritance: child can never expand parent permissions."""
+    if "*" in parent_set:
+        return set(child_set)
+    if "*" in child_set:
+        return set(parent_set)
+    return set(parent_set) & set(child_set)
+
+
+def _min_optional(a: Optional[float], b: Optional[float]) -> Optional[float]:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return min(a, b)
+
+
+def _min_optional_int(a: Optional[int], b: Optional[int]) -> Optional[int]:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return min(a, b)
+
+
+def _merge_parent_into_child(
+    parent: PermissionProfile,
+    child: PermissionProfile,
+) -> PermissionProfile:
+    merged = PermissionProfile(
+        agent_id=child.agent_id,
+        allowed_tools=sorted(_intersect_allowlists(parent.allowed_tools, child.allowed_tools)),
+        denied_tools=sorted(parent.denied_tools | child.denied_tools),
+        allowed_models=sorted(_intersect_allowlists(parent.allowed_models, child.allowed_models)),
+        denied_models=sorted(parent.denied_models | child.denied_models),
+        allowed_providers=sorted(
+            _intersect_allowlists(parent.allowed_providers, child.allowed_providers)
+        ),
+        denied_providers=sorted(parent.denied_providers | child.denied_providers),
+        allowed_actions=sorted(
+            _intersect_allowlists(parent.allowed_actions, child.allowed_actions)
+        ),
+        denied_actions=sorted(parent.denied_actions | child.denied_actions),
+        max_budget_usd=_min_optional(parent.max_budget_usd, child.max_budget_usd),
+        max_runtime_seconds=_min_optional_int(
+            parent.max_runtime_seconds, child.max_runtime_seconds
+        ),
+        parent_profile=child.parent_profile,
+        description=f"{parent.description} → {child.description}",
+    )
+    merged.created_at = child.created_at
+    return merged
 
 
 def effective_permissions(
@@ -220,82 +274,72 @@ def effective_permissions(
     default_allowed_providers: Optional[Set[str]] = None,
     default_allowed_actions: Optional[Set[str]] = None,
 ) -> PermissionProfile:
-    """Compute effective permissions with inheritance."""
+    """Compute effective permissions with full parent-chain inheritance (fail-closed)."""
     profile = load_permission_profile(db_path, agent_id)
     if profile is None:
         return PermissionProfile(
             agent_id=agent_id,
-            allowed_tools=[],
+            allowed_tools=sorted(default_allowed_tools or ()),
             denied_tools=[],
-            allowed_models=[],
+            allowed_models=sorted(default_allowed_models or ()),
             denied_models=[],
-            allowed_providers=[],
+            allowed_providers=sorted(default_allowed_providers or ()),
             denied_providers=[],
-            allowed_actions=[],
+            allowed_actions=sorted(default_allowed_actions or ()),
             denied_actions=[],
             max_budget_usd=None,
             max_runtime_seconds=None,
         )
 
-    if not profile.parent_profile:
-        return profile
+    chain: list[PermissionProfile] = [profile]
+    seen: set[str] = {profile.agent_id}
+    cur = profile
+    while cur.parent_profile:
+        if cur.parent_profile in seen:
+            # Cycle detected -> fail closed with empty deny-all profile.
+            return PermissionProfile(agent_id=agent_id)
+        seen.add(cur.parent_profile)
+        parent = load_permission_profile(db_path, cur.parent_profile)
+        if parent is None:
+            # Missing parent profile -> fail closed with empty deny-all profile.
+            return PermissionProfile(agent_id=agent_id)
+        chain.append(parent)
+        cur = parent
 
-    parent = load_permission_profile(db_path, profile.parent_profile)
-    if parent is None:
-        return profile
-
-    effective = PermissionProfile(
-        agent_id=agent_id,
-        allowed_tools=(set(profile.allowed_tools) if profile.allowed_tools else set(parent.allowed_tools)),
-        denied_tools=set(profile.denied_tools) | set(parent.denied_tools),
-        allowed_models=(set(profile.allowed_models) if profile.allowed_models else set(parent.allowed_models)),
-        denied_models=set(profile.denied_models) | set(parent.denied_models),
-        allowed_providers=(set(profile.allowed_providers) if profile.allowed_providers else set(parent.allowed_providers)),
-        denied_providers=set(profile.denied_providers) | set(parent.denied_providers),
-        allowed_actions=(set(profile.allowed_actions) if profile.allowed_actions else set(parent.allowed_actions)),
-        denied_actions=set(profile.denied_actions) | set(parent.denied_actions),
-        max_budget_usd=min(
-            profile.max_budget_usd or float("inf"),
-            parent.max_budget_usd or float("inf")
-        ) if (profile.max_budget_usd is not None or parent.max_budget_usd is not None) else None,
-        max_runtime_seconds=min(
-            profile.max_runtime_seconds or float("inf"),
-            parent.max_runtime_seconds or float("inf")
-        ) if (profile.max_runtime_seconds is not None or parent.max_runtime_seconds is not None) else None,
-        parent_profile=profile.parent_profile,
-        description=f"{parent.description} → {profile.description}",
-    )
-    effective.created_at = profile.created_at
-    return effective
+    # Fold from root ancestor down to leaf agent profile.
+    eff = chain[-1]
+    for node in reversed(chain[:-1]):
+        eff = _merge_parent_into_child(eff, node)
+    return eff
 
 
-def is_tool_allowed(effective: PermissionProfile, tool: str) -> bool:
-    if effective.allowed_tools and tool not in effective.allowed_tools:
+def _is_allowed(allowset: Set[str], denyset: Set[str], value: str) -> bool:
+    if value in denyset:
         return False
-    if tool in effective.denied_tools:
-        return False
-    return True
+    if "*" in allowset:
+        return True
+    return value in allowset
 
 
-def is_model_allowed(effective: PermissionProfile, model: str) -> bool:
-    if effective.allowed_models and model not in effective.allowed_models:
+def is_tool_allowed(effective: Optional[PermissionProfile], tool: str) -> bool:
+    if effective is None:
         return False
-    if model in effective.denied_models:
-        return False
-    return True
+    return _is_allowed(effective.allowed_tools, effective.denied_tools, tool)
 
 
-def is_provider_allowed(effective: PermissionProfile, provider: str) -> bool:
-    if effective.allowed_providers and provider not in effective.allowed_providers:
+def is_model_allowed(effective: Optional[PermissionProfile], model: str) -> bool:
+    if effective is None:
         return False
-    if provider in effective.denied_providers:
-        return False
-    return True
+    return _is_allowed(effective.allowed_models, effective.denied_models, model)
 
 
-def is_action_allowed(effective: PermissionProfile, action: str) -> bool:
-    if effective.allowed_actions and action not in effective.allowed_actions:
+def is_provider_allowed(effective: Optional[PermissionProfile], provider: str) -> bool:
+    if effective is None:
         return False
-    if action in effective.denied_actions:
+    return _is_allowed(effective.allowed_providers, effective.denied_providers, provider)
+
+
+def is_action_allowed(effective: Optional[PermissionProfile], action: str) -> bool:
+    if effective is None:
         return False
-    return True
+    return _is_allowed(effective.allowed_actions, effective.denied_actions, action)

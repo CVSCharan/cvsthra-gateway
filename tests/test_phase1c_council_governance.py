@@ -2,20 +2,17 @@
 
 from __future__ import annotations
 
-import os
 import re
-import sqlite3
-import tempfile
 from pathlib import Path
 
 import pytest
 
-from src import council_constitution, council_permissions, council_interrupt_redirect, db
-
+from src import council_constitution, council_interrupt_redirect, council_permissions
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture
 def empty_db(tmp_path: Path) -> Path:
@@ -26,7 +23,7 @@ def empty_db(tmp_path: Path) -> Path:
 @pytest.fixture
 def populated_db(empty_db: Path) -> Path:
     """Create a constitution and permission profile."""
-    rec = council_constitution.create_constitution(
+    council_constitution.create_constitution(
         empty_db,
         created_by="owner",
         changes_summary="Initial constitution",
@@ -48,6 +45,7 @@ def populated_db(empty_db: Path) -> Path:
 # ---------------------------------------------------------------------------
 # Constitution Tests
 # ---------------------------------------------------------------------------
+
 
 def test_constitution_creation(empty_db: Path) -> None:
     """Test new constitution creation."""
@@ -133,6 +131,7 @@ def test_constitution_with_parent_version(empty_db: Path) -> None:
 # Permission Profile Tests
 # ---------------------------------------------------------------------------
 
+
 def test_permission_profile_creation(populated_db: Path) -> None:
     """Test creating a permission profile."""
     profile = council_permissions.create_permission_profile(
@@ -179,12 +178,8 @@ def test_permission_profile_delete(empty_db: Path) -> None:
 
 def test_permission_profile_list(empty_db: Path) -> None:
     """Test listing all permission profiles."""
-    council_permissions.create_permission_profile(
-        empty_db, agent_id="agent-1", created_by="owner"
-    )
-    council_permissions.create_permission_profile(
-        empty_db, agent_id="agent-2", created_by="owner"
-    )
+    council_permissions.create_permission_profile(empty_db, agent_id="agent-1", created_by="owner")
+    council_permissions.create_permission_profile(empty_db, agent_id="agent-2", created_by="owner")
     agents = council_permissions.list_permission_profiles(empty_db)
     assert "agent-1" in agents
     assert "agent-2" in agents
@@ -194,23 +189,24 @@ def test_permission_profile_list(empty_db: Path) -> None:
 # Permission Enforcement Tests
 # ---------------------------------------------------------------------------
 
+
 def test_deny_by_default_tool(empty_db: Path) -> None:
-    """Test deny-by-default when no explicit allowlist."""
+    """Test deny-by-default when allowlist is empty vs explicit."""
     profile = council_permissions.PermissionProfile(
         agent_id="deny-test",
         allowed_tools=[],
         denied_tools=[],
     )
     allowed = council_permissions.is_tool_allowed(profile, "any-tool")
-    assert allowed is True  # Empty allowlist permits all
+    assert allowed is False  # Deny-by-default: empty allowlist denies all
 
     profile2 = council_permissions.PermissionProfile(
         agent_id="deny-test-2",
         allowed_tools=["only-this"],
         denied_tools=[],
     )
-    allowed2 = council_permissions.is_tool_allowed(profile2, "other-tool")
-    assert allowed2 is False  # Not in allowlist
+    assert council_permissions.is_tool_allowed(profile2, "only-this") is True
+    assert council_permissions.is_tool_allowed(profile2, "other-tool") is False
 
 
 def test_deny_specific_tool(populated_db: Path) -> None:
@@ -263,6 +259,7 @@ def test_deny_by_default_action(empty_db: Path) -> None:
 # Policy Inheritance Tests
 # ---------------------------------------------------------------------------
 
+
 def test_policy_inheritance_parent_restricts(empty_db: Path) -> None:
     """Test that parent restrictions always apply."""
     council_permissions.create_permission_profile(
@@ -289,8 +286,8 @@ def test_policy_inheritance_parent_restricts(empty_db: Path) -> None:
     assert council_permissions.is_tool_allowed(child_eff, "parent-banned") is False
     # Parent allow still applies
     assert council_permissions.is_tool_allowed(child_eff, "safe-tool") is True
-    # Child can add only more restrictions
-    assert council_permissions.is_tool_allowed(child_eff, "child-tool") is True
+    # Child cannot expand parent's allowlist (intersection only)
+    assert council_permissions.is_tool_allowed(child_eff, "child-tool") is False
     # Child cannot expand parent's budget
     assert child_eff.max_budget_usd == 10.0
 
@@ -333,6 +330,7 @@ def test_policy_inheritance_no_parent(populated_db: Path) -> None:
 # ---------------------------------------------------------------------------
 # Interrupt / Redirect Tests
 # ---------------------------------------------------------------------------
+
 
 def test_interrupt_request_and_confirm(empty_db: Path) -> None:
     """Test interrupt request and confirmation lifecycle."""
@@ -406,6 +404,7 @@ def test_can_redirect_without_profile(empty_db: Path) -> None:
 # Security / Secret Scanning Tests
 # ---------------------------------------------------------------------------
 
+
 def test_no_secrets_in_constitution_payload(empty_db: Path) -> None:
     """Test that constitution payload doesn't leak secrets."""
     record = council_constitution.create_constitution(
@@ -418,7 +417,9 @@ def test_no_secrets_in_constitution_payload(empty_db: Path) -> None:
     payload_str = str(record.payload)
     assert not re.search(r"sk-or-v1-[A-Za-z0-9_-]{20,}", payload_str)
     assert not re.search(r"gh[pousr]_[A-Za-z0-9]{20,}", payload_str)
-    assert not re.search(r"(api[_-]?key|secret|token)\s*[:=]\s*['\"]?[A-Za-z0-9_-]{6,}", payload_str)
+    assert not re.search(
+        r"(api[_-]?key|secret|token)\s*[:=]\s*['\"]?[A-Za-z0-9_-]{6,}", payload_str
+    )
 
 
 def test_redaction_pattern_coverage(empty_db: Path) -> None:
@@ -440,6 +441,7 @@ def test_redaction_pattern_coverage(empty_db: Path) -> None:
 # Integration: Full Governance Flow
 # ---------------------------------------------------------------------------
 
+
 def test_full_governance_flow(empty_db: Path) -> None:
     """Test complete governance flow: constitution → profiles → interrupt → redirect."""
     # 1. Create constitution
@@ -452,7 +454,7 @@ def test_full_governance_flow(empty_db: Path) -> None:
     assert rec.version == 0
 
     # 2. Create agent permission profile
-    profile = council_permissions.create_permission_profile(
+    council_permissions.create_permission_profile(
         empty_db,
         agent_id="governed-agent",
         created_by="owner",
@@ -472,7 +474,7 @@ def test_full_governance_flow(empty_db: Path) -> None:
     assert council_permissions.is_model_allowed(eff, "model-risky") is False
 
     # 4. Record interrupt
-    req = council_interrupt_redirect.record_interrupt_request(
+    council_interrupt_redirect.record_interrupt_request(
         empty_db,
         request_id="gov-interrupt-1",
         task_id="governance-task",

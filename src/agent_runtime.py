@@ -396,6 +396,170 @@ def _append_event_in_tx(
     )
 
 
+def enforce_council_policy_for_task(
+    db_path: Path,
+    *,
+    agent_id: str,
+    model: str,
+    provider: str | None = None,
+    action: str | None = None,
+    budget_limit_usd: float = 0.0,
+    max_runtime_seconds: int = 600,
+) -> None:
+    """Enforce active Council constitution and permission profile (fail-closed)."""
+    from src import council_constitution, council_permissions
+
+    constitution = council_constitution.load_constitution(db_path)
+    if constitution is None:
+        return
+    if not council_constitution.verify_constitution_integrity(db_path, constitution.version):
+        raise RuntimeSecurityError(
+            f"Council constitution v{constitution.version} failed integrity verification."
+        )
+    profile = council_permissions.load_permission_profile(db_path, agent_id)
+    if profile is None:
+        raise RuntimeSecurityError(
+            f"Agent {agent_id!r} denied: no Council permission profile registered."
+        )
+    eff = council_permissions.effective_permissions(db_path, agent_id)
+    if not council_permissions.is_model_allowed(eff, model):
+        raise RuntimeSecurityError(
+            f"Model {model!r} denied for agent {agent_id!r} by Council policy."
+        )
+    if provider is not None and not council_permissions.is_provider_allowed(eff, provider):
+        raise RuntimeSecurityError(
+            f"Provider {provider!r} denied for agent {agent_id!r} by Council policy."
+        )
+    if action is not None and not council_permissions.is_action_allowed(eff, action):
+        raise RuntimeSecurityError(
+            f"Action {action!r} denied for agent {agent_id!r} by Council policy."
+        )
+    if eff.max_budget_usd is not None and float(budget_limit_usd) > float(eff.max_budget_usd):
+        raise RuntimeSecurityError(
+            f"Budget {budget_limit_usd} exceeds Council limit "
+            f"{eff.max_budget_usd} for {agent_id!r}."
+        )
+    if eff.max_runtime_seconds is not None and int(max_runtime_seconds) > int(
+        eff.max_runtime_seconds
+    ):
+        raise RuntimeSecurityError(
+            f"Runtime {max_runtime_seconds}s exceeds Council limit "
+            f"{eff.max_runtime_seconds}s for {agent_id!r}."
+        )
+
+
+def _ensure_run_lease_fresh_in_tx(
+    conn: Any,
+    run_id: str,
+    *,
+    worker_owner: str,
+    now: float | None = None,
+) -> AgentRunRecord:
+    """Atomically verify run lease, worker ownership, and absence of interrupts."""
+    eff_now = now if now is not None else time.time()
+    r_row = conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+    if r_row is None:
+        raise KeyError(f"Unknown run_id: {run_id}")
+    run = _row_to_run(r_row)
+    if run.status not in ("preparing", "running"):
+        raise RuntimeSecurityError(f"Run {run_id} is not active (status={run.status!r}).")
+    if run.worker_owner != worker_owner:
+        raise RuntimeSecurityError(
+            f"Stale worker {worker_owner!r} fenced from run {run_id} (owner={run.worker_owner!r})."
+        )
+    if run.lease_expires_at is None or run.lease_expires_at <= eff_now:
+        raise RuntimeSecurityError(f"Lease expired for run {run_id}.")
+    t_row = conn.execute("SELECT status FROM agent_tasks WHERE id = ?", (run.task_id,)).fetchone()
+    if t_row is None or str(t_row["status"]) in ("cancelled", "interrupted"):
+        raise RuntimeSecurityError(
+            f"Run {run_id} fenced: task {run.task_id} is {t_row['status'] if t_row else 'missing'}."
+        )
+    has_int = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='interrupt_records'"
+    ).fetchone()
+    if has_int is not None:
+        int_row = conn.execute(
+            "SELECT 1 FROM interrupt_records "
+            "WHERE task_id = ? AND status IN ('requested', 'confirmed') LIMIT 1",
+            (run.task_id,),
+        ).fetchone()
+        if int_row is not None:
+            raise RuntimeSecurityError(
+                f"Run {run_id} fenced: active interrupt on task {run.task_id}."
+            )
+    return run
+
+
+def heartbeat_run(
+    db_path: Path,
+    run_id: str,
+    *,
+    worker_owner: str,
+    extend_seconds: float = 120.0,
+    now: float | None = None,
+) -> AgentRunRecord:
+    """Extend an active worker lease atomically after verifying ownership and freshness."""
+    db.init_db(db_path)
+    eff_now = now if now is not None else time.time()
+    with db.get_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _ensure_run_lease_fresh_in_tx(conn, run_id, worker_owner=worker_owner, now=eff_now)
+            conn.execute(
+                "UPDATE agent_runs SET heartbeat_at = ?, lease_expires_at = ? WHERE id = ?",
+                (eff_now, eff_now + extend_seconds, run_id),
+            )
+            updated = conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+            conn.commit()
+            return _row_to_run(updated)
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def complete_run(
+    db_path: Path,
+    run_id: str,
+    *,
+    worker_owner: str,
+    status: Literal["completed", "failed"] = "completed",
+    error_summary: str | None = None,
+    now: float | None = None,
+) -> AgentRunRecord:
+    """Atomically finalize a run and its parent task only if the worker lease is fresh."""
+    db.init_db(db_path)
+    eff_now = now if now is not None else time.time()
+    with db.get_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            run = _ensure_run_lease_fresh_in_tx(
+                conn, run_id, worker_owner=worker_owner, now=eff_now
+            )
+            now_iso = _utc_iso()
+            clean_err = redact_secrets(error_summary) if error_summary else None
+            conn.execute(
+                "UPDATE agent_runs SET status = ?, ended_at = ?, error_summary = ? WHERE id = ?",
+                (status, now_iso, clean_err, run_id),
+            )
+            conn.execute(
+                "UPDATE agent_tasks SET status = ?, updated_at = ? WHERE id = ?",
+                (status, now_iso, run.task_id),
+            )
+            _append_event_in_tx(
+                conn,
+                task_id=run.task_id,
+                run_id=run_id,
+                event_type=f"run_{status}",
+                payload={"worker_owner": worker_owner},
+            )
+            updated = conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+            conn.commit()
+            return _row_to_run(updated)
+        except Exception:
+            conn.rollback()
+            raise
+
+
 def create_task(
     db_path: Path,
     *,
@@ -412,6 +576,13 @@ def create_task(
 ) -> AgentTaskRecord:
     """Create an AgentTask idempotently after validating workspace root and policy."""
     db.init_db(db_path)
+    enforce_council_policy_for_task(
+        db_path,
+        agent_id=assigned_agent,
+        model=assigned_model,
+        budget_limit_usd=budget_limit_usd,
+        max_runtime_seconds=policy.max_runtime_seconds,
+    )
     root_path = Path(policy.workspace_root)
     validate_workspace_path(root_path, ".")
     if initial_status not in ("draft", "queued"):
@@ -571,6 +742,26 @@ def claim_task_run(
                 raise InvalidStateTransitionError(
                     f"Task {task_id} must be 'queued' to claim run (got {task.status!r})"
                 )
+            has_int = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='interrupt_records'"
+            ).fetchone()
+            if has_int is not None:
+                int_row = conn.execute(
+                    "SELECT 1 FROM interrupt_records "
+                    "WHERE task_id = ? AND status IN ('requested', 'confirmed') LIMIT 1",
+                    (task_id,),
+                ).fetchone()
+                if int_row is not None:
+                    raise RuntimeSecurityError(
+                        f"Task {task_id} cannot be claimed: active Council interrupt."
+                    )
+            enforce_council_policy_for_task(
+                db_path,
+                agent_id=task.assigned_agent,
+                model=task.assigned_model,
+                budget_limit_usd=task.budget_limit_usd,
+                max_runtime_seconds=task.policy.max_runtime_seconds,
+            )
 
             max_attempt_row = conn.execute(
                 "SELECT COALESCE(MAX(attempt), 0) AS m FROM agent_runs WHERE task_id = ?",
@@ -809,6 +1000,77 @@ def require_approved_action(db_path: Path, task_id: str, action_type: ApprovalAc
         raise RuntimeSecurityError(
             f"Operation {action_type!r} on task {task_id} denied: missing explicit approval."
         )
+
+
+def consume_approved_action(
+    db_path: Path,
+    *,
+    task_id: str,
+    action_type: ApprovalAction,
+    action_summary: str | None = None,
+    run_id: str | None = None,
+    worker_owner: str | None = None,
+    now: float | None = None,
+) -> AgentApprovalRecord:
+    """Atomically verify lease (if provided) and consume a one-time AgentApproval."""
+    db.init_db(db_path)
+    eff_now = now if now is not None else time.time()
+    with db.get_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if run_id is not None:
+                if not worker_owner:
+                    raise RuntimeSecurityError("worker_owner required when run_id is specified.")
+                _ensure_run_lease_fresh_in_tx(conn, run_id, worker_owner=worker_owner, now=eff_now)
+            if action_summary is not None:
+                row = conn.execute(
+                    """
+                    SELECT * FROM agent_approvals
+                    WHERE task_id = ? AND action_type = ? AND action_summary = ?
+                      AND status = 'approved'
+                    ORDER BY created_at ASC LIMIT 1
+                    """,
+                    (task_id, action_type, redact_secrets(action_summary)),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT * FROM agent_approvals
+                    WHERE task_id = ? AND action_type = ? AND status = 'approved'
+                    ORDER BY created_at ASC LIMIT 1
+                    """,
+                    (task_id, action_type),
+                ).fetchone()
+            if row is None:
+                raise RuntimeSecurityError(
+                    f"Operation {action_type!r} on task {task_id} denied: "
+                    "missing or already consumed approval."
+                )
+            app_id = str(row["id"])
+            cur = conn.execute(
+                "UPDATE agent_approvals SET status = 'expired' "
+                "WHERE id = ? AND status = 'approved'",
+                (app_id,),
+            )
+            if cur.rowcount != 1:
+                raise RuntimeSecurityError(
+                    f"Approval {app_id} could not be consumed atomically (replay blocked)."
+                )
+            _append_event_in_tx(
+                conn,
+                task_id=task_id,
+                run_id=run_id,
+                event_type="approval_consumed",
+                payload={"approval_id": app_id, "action_type": action_type},
+            )
+            updated = conn.execute(
+                "SELECT * FROM agent_approvals WHERE id = ?", (app_id,)
+            ).fetchone()
+            conn.commit()
+            return _row_to_approval(updated)
+        except Exception:
+            conn.rollback()
+            raise
 
 
 def _default_pid_matches(pid: int, expected_started_at: float | None) -> bool:

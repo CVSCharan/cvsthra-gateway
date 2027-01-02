@@ -436,6 +436,38 @@ def _apply_v6_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_budget_reconciliation_reservation
             ON budget_reconciliation_audit(reservation_id);
 
+        CREATE TABLE IF NOT EXISTS permission_profiles (
+            agent_id TEXT PRIMARY KEY,
+            profile_json TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS redirect_records (
+            redirect_id TEXT PRIMARY KEY,
+            from_task_id TEXT NOT NULL,
+            to_agent_id TEXT NOT NULL,
+            to_model TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            approved_by TEXT NOT NULL,
+            approved_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS interrupt_records (
+            request_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            requested_by TEXT NOT NULL,
+            requested_at TEXT NOT NULL,
+            confirmed_at TEXT,
+            reason TEXT NOT NULL,
+            redirect_id TEXT REFERENCES redirect_records(redirect_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_interrupt_redirect
+            ON interrupt_records(redirect_id);
+
         CREATE TABLE IF NOT EXISTS schema_migration_audit (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             from_version INTEGER NOT NULL,
@@ -452,12 +484,8 @@ def _apply_v6_schema(conn: sqlite3.Connection) -> None:
     )
 
     # Governance columns on existing tables (additive, safe)
-    _ensure_column(
-        conn, "agent_approvals", "governance_action_type", "TEXT DEFAULT NULL"
-    )
-    _ensure_column(
-        conn, "budget_reservations", "governance_approved", "INTEGER NOT NULL DEFAULT 0"
-    )
+    _ensure_column(conn, "agent_approvals", "governance_action_type", "TEXT DEFAULT NULL")
+    _ensure_column(conn, "budget_reservations", "governance_approved", "INTEGER NOT NULL DEFAULT 0")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_agent_approvals_governance_action "
         "ON agent_approvals(governance_action_type, status)"
@@ -497,6 +525,14 @@ def init_db(db_path: Path) -> None:
                     _apply_v5_schema(conn)
                 if version < 6:
                     _apply_v6_schema(conn)
+                conn.execute(
+                    """
+                    INSERT INTO schema_migration_audit
+                    (from_version, to_version, migrated_by, success, records_affected)
+                    VALUES (?, ?, 'db.init_db', 1, 0)
+                    """,
+                    (version, CURRENT_SCHEMA_VERSION),
+                )
                 conn.commit()
             except Exception:
                 conn.rollback()

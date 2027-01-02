@@ -148,6 +148,7 @@ class RouteDecisionResponse(_FlexModel):
     quota_enforcement: str = "advisory"
     paid_fallback_permitted: bool
 
+
 class ConstitutionRecordResponse(_FlexModel):
     version: int
     created_by: str
@@ -157,9 +158,11 @@ class ConstitutionRecordResponse(_FlexModel):
     changes_summary: str | None = None
     payload: dict[str, Any] | None = None
 
+
 class EffectivePermissionProfileResponse(_FlexModel):
     profile: dict[str, Any]
     deny_by_default: bool = True
+
 
 class InterruptRequest(_FlexModel):
     request_id: str
@@ -167,6 +170,7 @@ class InterruptRequest(_FlexModel):
     requested_at: str
     reason: str
     confirmed: bool = False
+
 
 class RedirectRecord(_FlexModel):
     redirect_id: str
@@ -176,5 +180,3 @@ class RedirectRecord(_FlexModel):
     reason: str
     approved_by: str
     approved_at: str
-
-
