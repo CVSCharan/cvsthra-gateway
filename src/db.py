@@ -154,7 +154,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 6
 
 _V2_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS provider_accounts (
@@ -391,6 +391,112 @@ def _apply_v5_schema(conn: sqlite3.Connection) -> None:
     conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
 
+def _apply_v6_schema(conn: sqlite3.Connection) -> None:
+    """Apply v6 Council governance schema additions."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS constitution_ledger (
+            version INTEGER PRIMARY KEY,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            sha256_hash TEXT NOT NULL,
+            parent_version INTEGER,
+            changes_summary TEXT,
+            payload TEXT NOT NULL DEFAULT '{}',
+            recorded_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS policy_inheritance_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            from_agent_id TEXT NOT NULL,
+            to_agent_id TEXT NOT NULL,
+            inherited_tool_allowances TEXT NOT NULL DEFAULT '[]',
+            inherited_tool_denials TEXT NOT NULL DEFAULT '[]',
+            inherited_model_allowances TEXT NOT NULL DEFAULT '[]',
+            inherited_model_denials TEXT NOT NULL DEFAULT '[]',
+            inherited_budget_usd REAL NOT NULL DEFAULT 0.0,
+            inherited_runtime_seconds INTEGER,
+            applied_at TEXT NOT NULL DEFAULT (datetime('now')),
+            source_policy_version INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_policy_inheritance_from_to
+            ON policy_inheritance_log(from_agent_id, to_agent_id);
+
+        CREATE TABLE IF NOT EXISTS budget_reconciliation_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            reservation_id TEXT NOT NULL,
+            previous_status TEXT NOT NULL,
+            new_status TEXT NOT NULL,
+            changed_by TEXT NOT NULL,
+            changed_at TEXT NOT NULL DEFAULT (datetime('now')),
+            reconciliation_note TEXT,
+            old_reserved_usd REAL NOT NULL DEFAULT 0.0,
+            new_reserved_usd REAL NOT NULL DEFAULT 0.0
+        );
+        CREATE INDEX IF NOT EXISTS idx_budget_reconciliation_reservation
+            ON budget_reconciliation_audit(reservation_id);
+
+        CREATE TABLE IF NOT EXISTS permission_profiles (
+            agent_id TEXT PRIMARY KEY,
+            profile_json TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS redirect_records (
+            redirect_id TEXT PRIMARY KEY,
+            from_task_id TEXT NOT NULL,
+            to_agent_id TEXT NOT NULL,
+            to_model TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            approved_by TEXT NOT NULL,
+            approved_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS interrupt_records (
+            request_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            requested_by TEXT NOT NULL,
+            requested_at TEXT NOT NULL,
+            confirmed_at TEXT,
+            reason TEXT NOT NULL,
+            redirect_id TEXT REFERENCES redirect_records(redirect_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_interrupt_redirect
+            ON interrupt_records(redirect_id);
+
+        CREATE TABLE IF NOT EXISTS schema_migration_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            from_version INTEGER NOT NULL,
+            to_version INTEGER NOT NULL,
+            migrated_by TEXT NOT NULL,
+            migrated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            success INTEGER NOT NULL DEFAULT 1 CHECK(success IN (0, 1)),
+            error_note TEXT,
+            records_affected INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_schema_migration_versions
+            ON schema_migration_audit(from_version, to_version);
+        """
+    )
+
+    # Governance columns on existing tables (additive, safe)
+    _ensure_column(conn, "agent_approvals", "governance_action_type", "TEXT DEFAULT NULL")
+    _ensure_column(conn, "budget_reservations", "governance_approved", "INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_approvals_governance_action "
+        "ON agent_approvals(governance_action_type, status)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_budget_reservations_governance_approved "
+        "ON budget_reservations(governance_approved, month)"
+    )
+    conn.execute("PRAGMA user_version = 6")
+
+
 def init_db(db_path: Path) -> None:
     """Read schema version before mutation, reject newer DBs, and apply migrations atomically."""
     with _DB_INIT_LOCK:
@@ -417,6 +523,16 @@ def init_db(db_path: Path) -> None:
                     _apply_v4_schema(conn)
                 if version < 5:
                     _apply_v5_schema(conn)
+                if version < 6:
+                    _apply_v6_schema(conn)
+                conn.execute(
+                    """
+                    INSERT INTO schema_migration_audit
+                    (from_version, to_version, migrated_by, success, records_affected)
+                    VALUES (?, ?, 'db.init_db', 1, 0)
+                    """,
+                    (version, CURRENT_SCHEMA_VERSION),
+                )
                 conn.commit()
             except Exception:
                 conn.rollback()

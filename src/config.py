@@ -59,6 +59,7 @@ class Settings(BaseSettings):
 
     openrouter_api_key: str = ""
     gateway_api_key: str = "local-dev-key-change-me"
+    agent_api_key: str = ""
     gateway_host: str = "127.0.0.1"
     gateway_port: int = 4000
     soft_alert_usd: float = 10.0

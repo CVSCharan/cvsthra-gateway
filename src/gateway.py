@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Literal, NamedTuple
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -31,6 +31,9 @@ from src import (
     alerts,
     anthropic_adapter,
     bandit,
+    council_constitution,
+    council_interrupt_redirect,
+    council_permissions,
     custom_providers,
     db,
     harness_opt,
@@ -235,13 +238,45 @@ def _is_valid_gateway_key(token: str) -> bool:
     return bool(configured) and hmac.compare_digest(token, configured)
 
 
-def _verify_auth(authorization: str | None = Header(default=None)) -> None:
-    """Validate local bearer token against GATEWAY_API_KEY."""
+def _is_valid_agent_key(token: str) -> bool:
+    agent_key = (getattr(settings, "agent_api_key", "") or "").strip()
+    return bool(agent_key) and hmac.compare_digest(token, agent_key)
+
+
+class _PrincipalContext(NamedTuple):
+    principal_id: str
+    role: Literal["owner", "agent"]
+
+
+def _authenticate_principal(
+    authorization: str | None = Header(default=None),
+) -> _PrincipalContext:
+    """Derive trusted principal identity and role solely from the Bearer token."""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing Bearer token")
     token = authorization.removeprefix("Bearer ").strip()
-    if not _is_valid_gateway_key(token):
-        raise HTTPException(status_code=401, detail="Invalid gateway API key")
+    if _is_valid_gateway_key(token):
+        return _PrincipalContext(principal_id="owner", role="owner")
+    if _is_valid_agent_key(token):
+        return _PrincipalContext(principal_id="agent", role="agent")
+    raise HTTPException(status_code=401, detail="Invalid gateway API key")
+
+
+def _require_owner(
+    principal: _PrincipalContext = Depends(_authenticate_principal),
+) -> _PrincipalContext:
+    """Enforce owner-only authorization for privileged Council governance endpoints."""
+    if principal.role != "owner":
+        raise HTTPException(
+            status_code=403,
+            detail="Owner authorization required for Council governance mutation",
+        )
+    return principal
+
+
+def _verify_auth(authorization: str | None = Header(default=None)) -> None:
+    """Validate local bearer token (owner or configured agent key)."""
+    _authenticate_principal(authorization)
 
 
 def _verify_anthropic_or_bearer_auth(
@@ -256,7 +291,7 @@ def _verify_anthropic_or_bearer_auth(
         token = authorization.removeprefix("Bearer ").strip()
     if not token:
         raise HTTPException(status_code=401, detail="Missing x-api-key or Bearer token")
-    if not _is_valid_gateway_key(token):
+    if not (_is_valid_gateway_key(token) or _is_valid_agent_key(token)):
         raise HTTPException(status_code=401, detail="Invalid gateway API key")
 
 
@@ -1007,9 +1042,13 @@ def api_list_runtime_events(
     return {"events": [e.model_dump() for e in events]}
 
 
-@app.post("/api/runtime/approvals/{approval_id}/decide", dependencies=[Depends(_verify_auth)])
-async def api_decide_runtime_approval(approval_id: str, request: Request) -> dict[str, Any]:
-    """Approve or deny a pending AgentApproval gate."""
+@app.post("/api/runtime/approvals/{approval_id}/decide")
+async def api_decide_runtime_approval(
+    approval_id: str,
+    request: Request,
+    principal: _PrincipalContext = Depends(_require_owner),
+) -> dict[str, Any]:
+    """Approve or deny a pending AgentApproval gate (owner-only)."""
     body = await _read_json_body(request)
     decision = str(body.get("decision") or "").strip()
     if decision not in ("approved", "denied"):
@@ -1019,7 +1058,7 @@ async def api_decide_runtime_approval(approval_id: str, request: Request) -> dic
             settings.db_path,
             approval_id,
             decision=decision,  # type: ignore[arg-type]
-            decided_by=str(body.get("decided_by") or "owner"),
+            decided_by=principal.principal_id,
             note=str(body.get("note")) if body.get("note") else None,
         )
         return apr.model_dump()
@@ -1963,6 +2002,19 @@ async def _execute_chat_completion(request: Request, body: dict[str, Any]) -> Re
 
     payload, requested_model, is_paid, fallbacks = _resolve_payload(routed_body)
 
+    agent_hdr = (request.headers.get("x-cvsthra-agent-id") or "").strip()
+    if agent_hdr:
+        estimated_cost = _estimate_request_cost_usd(payload)[0] if is_paid else 0.0
+        try:
+            agent_runtime.enforce_council_policy_for_task(
+                settings.db_path,
+                agent_id=agent_hdr,
+                model=str(payload.get("model") or requested_model),
+                budget_limit_usd=estimated_cost,
+            )
+        except agent_runtime.RuntimeSecurityError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     if not is_paid and routed_body.get("tools"):
         raise HTTPException(
             status_code=400,
@@ -2534,3 +2586,182 @@ async def openai_responses(request: Request) -> Any:
         ),
         headers=dict(resp.headers),
     )
+
+
+###############################################################################
+# Council Governance API Endpoints
+###############################################################################
+
+
+@app.post("/api/constitution")
+async def api_create_constitution(
+    request: Request,
+    principal: _PrincipalContext = Depends(_require_owner),
+) -> dict[str, Any]:
+    """Create a new constitution version (owner-only)."""
+    raw_body = await _read_json_body(request)
+    try:
+        rec = council_constitution.create_constitution(
+            db_path=settings.db_path,
+            created_by=principal.principal_id,
+            changes_summary=raw_body.get("changes_summary", ""),
+            payload=raw_body.get("payload", {}),
+            version=raw_body.get("version"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"constitution": rec.to_dict()}
+
+
+@app.get("/api/constitution", dependencies=[Depends(_verify_auth)])
+def api_load_constitution(version: int | None = None) -> dict[str, Any]:
+    """Load a constitution version from the configured Gateway ledger."""
+    rec = council_constitution.load_constitution(settings.db_path, version=version)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Constitution not found")
+    return {"constitution": rec.to_dict()}
+
+
+@app.get("/api/constitution/history", dependencies=[Depends(_verify_auth)])
+def api_constitution_history() -> dict[str, Any]:
+    """Get full constitution history."""
+    history = council_constitution.get_constitution_history(settings.db_path)
+    return {"history": [h.to_dict() for h in history]}
+
+
+@app.post("/api/permission-profile")
+async def api_create_permission_profile(
+    request: Request,
+    principal: _PrincipalContext = Depends(_require_owner),
+) -> dict[str, Any]:
+    """Create a new permission profile (owner-only)."""
+    raw_body = await _read_json_body(request)
+    profile = council_permissions.create_permission_profile(
+        db_path=settings.db_path,
+        agent_id=raw_body.get("agent_id", "unknown"),
+        created_by=principal.principal_id,
+        allowed_tools=raw_body.get("allowed_tools"),
+        denied_tools=raw_body.get("denied_tools"),
+        allowed_models=raw_body.get("allowed_models"),
+        denied_models=raw_body.get("denied_models"),
+        allowed_providers=raw_body.get("allowed_providers"),
+        denied_providers=raw_body.get("denied_providers"),
+        allowed_actions=raw_body.get("allowed_actions"),
+        denied_actions=raw_body.get("denied_actions"),
+        max_budget_usd=raw_body.get("max_budget_usd"),
+        max_runtime_seconds=raw_body.get("max_runtime_seconds"),
+        parent_profile=raw_body.get("parent_profile"),
+        description=raw_body.get("description", ""),
+    )
+    return {"profile": profile.to_dict()}
+
+
+@app.get("/api/permission-profile", dependencies=[Depends(_verify_auth)])
+def api_load_permission_profile(agent_id: str) -> dict[str, Any]:
+    """Load a permission profile by agent_id."""
+    profile = council_permissions.load_permission_profile(settings.db_path, agent_id=agent_id)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Permission profile not found")
+    return {"profile": profile.to_dict()}
+
+
+@app.get(
+    "/api/permission-profile/effective",
+    response_model=schemas.EffectivePermissionProfileResponse,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_effective_permissions(agent_id: str) -> dict[str, Any]:
+    """Get effective permissions with inheritance for an agent."""
+    eff = council_permissions.effective_permissions(settings.db_path, agent_id=agent_id)
+    return {
+        "profile": eff.to_dict(),
+        "deny_by_default": council_permissions.DENY_BY_DEFAULT,
+    }
+
+
+@app.post("/api/interrupt")
+async def api_record_interrupt(
+    request: Request,
+    principal: _PrincipalContext = Depends(_authenticate_principal),
+) -> dict[str, Any]:
+    """Record an interrupt request."""
+    raw_body = await _read_json_body(request)
+    ir = council_interrupt_redirect.record_interrupt_request(
+        db_path=settings.db_path,
+        request_id=raw_body.get("request_id", f"req-{uuid.uuid4().hex[:8]}"),
+        task_id=raw_body.get("task_id", "unknown"),
+        run_id=raw_body.get("run_id", "unknown"),
+        requested_by=principal.principal_id,
+        reason=raw_body.get("reason", ""),
+    )
+    return {"interrupt_request": ir._asdict()}
+
+
+@app.post("/api/interrupt/confirm")
+async def api_confirm_interrupt(
+    request: Request,
+    principal: _PrincipalContext = Depends(_require_owner),
+) -> dict[str, Any]:
+    """Confirm an interrupt request (owner-only)."""
+    raw_body = await _read_json_body(request)
+    result = council_interrupt_redirect.confirm_interrupt(
+        db_path=settings.db_path,
+        request_id=raw_body.get("request_id"),
+        confirmed_by=principal.principal_id,
+    )
+    return {"confirmed": result}
+
+
+@app.get(
+    "/api/interrupt/confirmed/{request_id}",
+    response_model=dict,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_is_interrupt_confirmed(request_id: str) -> dict[str, Any]:
+    """Check if an interrupt is confirmed."""
+    confirmed = council_interrupt_redirect.is_interrupt_confirmed(
+        settings.db_path, request_id=request_id
+    )
+    requested = council_interrupt_redirect.is_interrupt_requested(
+        settings.db_path, request_id=request_id
+    )
+    return {"confirmed": confirmed, "requested": requested}
+
+
+@app.post("/api/redirect")
+async def api_record_redirect(
+    request: Request,
+    principal: _PrincipalContext = Depends(_require_owner),
+) -> dict[str, Any]:
+    """Record a redirect (owner-only)."""
+    raw_body = await _read_json_body(request)
+    rr = council_interrupt_redirect.record_redirect(
+        db_path=settings.db_path,
+        redirect_id=raw_body.get("redirect_id", f"redir-{uuid.uuid4().hex[:8]}"),
+        from_task_id=raw_body.get("from_task_id", "unknown"),
+        to_agent_id=raw_body.get("to_agent_id", "unknown"),
+        to_model=raw_body.get("to_model", "unknown"),
+        reason=raw_body.get("reason", ""),
+        approved_by=principal.principal_id,
+    )
+    return {"redirect": rr.to_dict()}
+
+
+@app.get(
+    "/api/redirect/can/{to_agent_id}",
+    response_model=dict,
+    dependencies=[Depends(_verify_auth)],
+)
+def api_can_redirect(
+    agent_id: str,
+    to_agent_id: str,
+    allowed_providers: str | None = None,
+) -> dict[str, Any]:
+    """Check if a redirect is allowed for an agent."""
+    result = council_interrupt_redirect.can_redirect(
+        db_path=settings.db_path,
+        agent_id=agent_id,
+        to_agent_id=to_agent_id,
+        allowed_providers=allowed_providers.split(",") if allowed_providers else None,
+    )
+    return {"can_redirect": result}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -13,10 +14,45 @@ from src.config import BASE_DIR
 
 Runner = Callable[[list[str], Path], subprocess.CompletedProcess[str]]
 _TASK_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,48}$")
+_SUBPROCESS_ENV_ALLOWLIST = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TERM",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "WINDIR",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    }
+)
+
+
+def build_allowlisted_subprocess_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a minimal allowlisted environment for worktree subprocesses."""
+    source = base_env if base_env is not None else os.environ
+    return {k: v for k, v in source.items() if k in _SUBPROCESS_ENV_ALLOWLIST}
 
 
 def _default_runner(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        env=build_allowlisted_subprocess_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def validate_task_name(task: str) -> str:
