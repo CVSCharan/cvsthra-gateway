@@ -115,10 +115,15 @@ class FailureClassification(BaseModel):
 
     category: Literal[
         "local_pre_dispatch",
+        "dns_resolution_failure",
+        "connection_failure",
+        "circuit_breaker_open",
+        "invalid_request_4xx",
         "auth_401",
         "billing_402",
         "policy_403",
         "rate_limit_429",
+        "upstream_502_503_504",
         "provider_5xx",
         "ambiguous_upstream_timeout",
         "partial_stream",
@@ -127,7 +132,8 @@ class FailureClassification(BaseModel):
     ]
     health_status: Literal["healthy", "degraded", "cooldown", "auth_error", "restricted"]
     retry_safe: bool | None
-    scope: Literal["account", "model", "workspace", "unknown"]
+    disposition: Literal["transient", "terminal", "reconcile_required"] = "transient"
+    scope: Literal["account", "model", "workspace", "network", "request", "unknown"]
     cooldown_until: str | None = None
     detail: str
 
@@ -345,16 +351,49 @@ def classify_provider_failure(
     stage: Literal[
         "pre_dispatch", "upstream_response", "stream_partial", "timeout"
     ] = "upstream_response",
+    error_kind: Literal["dns_resolution", "connection", "circuit_breaker_open"] | None = None,
+    idempotent: bool = False,
     retry_after_seconds: int | None = None,
     now: datetime | None = None,
 ) -> FailureClassification:
     """Classify provider failures without falsely asserting retry safety on ambiguous outcomes."""
     current_time = now or _utc_now()
+    if error_kind == "circuit_breaker_open":
+        return FailureClassification(
+            category="circuit_breaker_open",
+            health_status="cooldown",
+            retry_safe=False,
+            disposition="transient",
+            scope="account",
+            detail=(
+                "Circuit breaker is open for provider account; "
+                "normal dispatch blocked until eligible."
+            ),
+        )
+    if error_kind == "dns_resolution":
+        return FailureClassification(
+            category="dns_resolution_failure",
+            health_status="degraded",
+            retry_safe=True,
+            disposition="transient",
+            scope="network",
+            detail="DNS resolution failed before upstream dispatch; safe to evaluate fallback.",
+        )
+    if error_kind == "connection":
+        return FailureClassification(
+            category="connection_failure",
+            health_status="degraded",
+            retry_safe=True,
+            disposition="transient",
+            scope="network",
+            detail="TCP/TLS connection failed before upstream request acceptance.",
+        )
     if stage == "pre_dispatch":
         return FailureClassification(
             category="local_pre_dispatch",
             health_status="healthy",
             retry_safe=True,
+            disposition="transient",
             scope="account",
             detail="Failure occurred before upstream dispatch; safe to evaluate another candidate.",
         )
@@ -363,6 +402,7 @@ def classify_provider_failure(
             category="partial_stream",
             health_status="degraded",
             retry_safe=False,
+            disposition="reconcile_required",
             scope="account",
             detail="Partial streamed response already emitted; transparent fallback disabled.",
         )
@@ -371,6 +411,7 @@ def classify_provider_failure(
             category="ambiguous_upstream_timeout",
             health_status="degraded",
             retry_safe=False,
+            disposition="reconcile_required",
             scope="unknown",
             detail="Upstream execution/billing outcome is ambiguous after timeout; no auto-retry.",
         )
@@ -380,6 +421,7 @@ def classify_provider_failure(
             category="auth_401",
             health_status="auth_error",
             retry_safe=False,
+            disposition="terminal",
             scope="account",
             detail="Provider rejected account credential (401).",
         )
@@ -388,6 +430,7 @@ def classify_provider_failure(
             category="billing_402",
             health_status="restricted",
             retry_safe=None,
+            disposition="terminal",
             scope="unknown",
             detail="Provider returned 402; billing/credit cause requires explicit inspection.",
         )
@@ -396,8 +439,18 @@ def classify_provider_failure(
             category="policy_403",
             health_status="restricted",
             retry_safe=None,
+            disposition="terminal",
             scope="unknown",
             detail="Provider returned 403; account/model/policy scope is ambiguous.",
+        )
+    if status_code in (400, 404, 422):
+        return FailureClassification(
+            category="invalid_request_4xx",
+            health_status="healthy",
+            retry_safe=False,
+            disposition="terminal",
+            scope="request",
+            detail=f"Client/request rejected by provider ({status_code}); terminal without retry.",
         )
     if status_code == 429:
         delay = retry_after_seconds if retry_after_seconds and retry_after_seconds > 0 else 60
@@ -406,15 +459,29 @@ def classify_provider_failure(
             category="rate_limit_429",
             health_status="cooldown",
             retry_safe=True,
+            disposition="transient",
             scope="account",
             cooldown_until=cooldown_ts,
             detail=f"Rate-limited (429); scoped account cooldown applied for {delay}s.",
+        )
+    if status_code in (502, 503, 504):
+        return FailureClassification(
+            category="upstream_502_503_504",
+            health_status="degraded",
+            retry_safe=True if idempotent else None,
+            disposition="transient" if idempotent else "reconcile_required",
+            scope="network" if status_code == 502 else "unknown",
+            detail=(
+                f"Upstream gateway/availability error ({status_code}); "
+                f"{'idempotent retry allowed' if idempotent else 'reconciliation required'}."
+            ),
         )
     if status_code is not None and 500 <= status_code < 600:
         return FailureClassification(
             category="provider_5xx",
             health_status="degraded",
-            retry_safe=None,
+            retry_safe=True if idempotent else None,
+            disposition="transient" if idempotent else "reconcile_required",
             scope="unknown",
             detail=f"Provider returned {status_code}; execution outcome cannot be assumed safe.",
         )
@@ -422,6 +489,30 @@ def classify_provider_failure(
         category="unknown",
         health_status="degraded",
         retry_safe=None,
+        disposition="reconcile_required",
         scope="unknown",
         detail="Unclassified provider failure; retry safety unknown.",
     )
+
+
+def select_health_aware_fallback(
+    accounts: list[ProviderAccountRecord],
+    request: RoutingRequest,
+    *,
+    excluded_account_ids: set[str] | None = None,
+    allowed_models: list[str] | None = None,
+    now: datetime | None = None,
+) -> RouteDecision:
+    """Select an eligible health-aware free-first fallback respecting Council allowlists."""
+    excluded = excluded_account_ids or set()
+    if allowed_models is not None and "*" not in allowed_models:
+        if request.requested_model not in allowed_models:
+            return RouteDecision(
+                requested_model=request.requested_model,
+                paid_fallback_permitted=request.paid_fallback_permitted,
+                reason_codes=["council_model_not_allowed"],
+                correlation_id=request.correlation_id,
+                decided_at=(now or _utc_now()).isoformat(),
+            )
+    filtered = [acct for acct in accounts if acct.id not in excluded]
+    return select_route(request, filtered, now=now)
